@@ -65,7 +65,7 @@ ANTHROPIC_API_KEY = _get("ANTHROPIC_API_KEY")          # read by the SDK from th
 EA_MODEL = _get("EA_MODEL", "claude-opus-5-5")
 EA_EFFORT = _get("EA_EFFORT", "medium")                # low | medium | high
 EA_FALLBACKS = _bool("EA_FALLBACKS", True)             # server-side refusal fallback
-EA_MAX_TOOL_ROUNDS = _int("EA_MAX_TOOL_ROUNDS", 12)       # data questions take a few SQL rounds
+EA_MAX_TOOL_ROUNDS = _int("EA_MAX_TOOL_ROUNDS", 16)       # broad data questions take several SQL rounds
 EA_HISTORY_TURNS = _int("EA_HISTORY_TURNS", 6)         # past Q/A pairs kept per chat
 EA_HISTORY_MINUTES = _int("EA_HISTORY_MINUTES", 30)    # older turns are forgotten
 
