@@ -14,7 +14,9 @@ import logging
 
 from flask import Flask, jsonify, redirect, request
 
-from ea import config, gateway, mcp, store, worker
+from ea import config, gateway, handler, mcp, store, worker
+
+VERSION = "2026-12-05.3"
 
 logging.basicConfig(level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -37,8 +39,11 @@ def index():
 
 @app.get("/healthz")
 def healthz():
-    return jsonify({"ok": True, "configured": not config.problems(), "intake": config.EA_INTAKE,
-                    "paused": bool(store.get("paused", False))})
+    # Diagnostics without content: no text, numbers or keys, only states and error types.
+    return jsonify({"ok": True, "version": VERSION, "configured": not config.problems(),
+                    "intake": config.EA_INTAKE, "paused": bool(store.get("paused", False)),
+                    "poll": worker.POLL, "last_message": handler.LAST, "last_send_error": handler.SEND_ERRORS,
+                    "mcp_connected": bool(mcp.enabled() and mcp.connection())})
 
 
 @app.post("/webhook")

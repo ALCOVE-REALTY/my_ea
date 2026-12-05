@@ -81,6 +81,8 @@ def _send(to, text, wa_key, quote):
         gateway.send_text(to, text, "ea-reply-" + wa_key, reply_to_wa_key=wa_key if quote else None)
     except Exception as e:
         log.error("send to ...%s failed: %s", str(to)[-4:], e)
+        SEND_ERRORS.update(at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), error=type(e).__name__ + " " + str(
+            getattr(getattr(e, "response", None), "status_code", "") or ""))
 
 
 def _notify_owners(text, key):
@@ -145,23 +147,38 @@ def _owner_command(cmd, chat_key):
     return None
 
 
+SEND_ERRORS = {}   # last failed send (error type + HTTP status only)
+LAST = {}          # last message's outcome, shown (without content) on /healthz
+
+
 def handle_event(event):
     """`event` is the gateway's event object (webhook body or one item from /events)."""
+    try:
+        outcome = _handle(event) or "done"
+    except Exception as e:
+        outcome = "error: " + type(e).__name__
+        raise
+    finally:
+        LAST.update(at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), outcome=locals().get("outcome", "error"))
+    return outcome
+
+
+def _handle(event):
     if event.get("event") != "message.received" or event.get("isHistorySync"):
-        return
+        return "ignored: not a live message event"
     msg = (event.get("data") or {}).get("message") or {}
     if msg.get("isHistorySync") or msg.get("isRedelivery"):
-        return
+        return "ignored: history or redelivery"
     self_chat = _is_self_chat(msg)
     if msg.get("fromMe") and not self_chat:
-        return
+        return "ignored: own message outside the self-chat"
     if self_chat and time.time() - (store.get(_sent_key(msg.get("text")), 0) or 0) < 3600:
-        return    # our own reply coming back
+        return "ignored: echo of our own reply"
     if msg.get("numberId") and config.EA_NUMBER_ID and msg["numberId"] != config.EA_NUMBER_ID:
-        return
+        return "ignored: other number"
     if _age_seconds(msg.get("waTimestamp")) > MAX_AGE_SECONDS:
         log.info("skip old message %s", msg.get("waKey"))
-        return
+        return "ignored: older than 10 minutes"
 
     chat = msg.get("chat") or {}
     sender = msg.get("sender") or chat
@@ -177,30 +194,30 @@ def handle_event(event):
     if msg.get("type") != "text" or not text:
         if not is_group and _is_allowed(phone) and msg.get("type") in ("voice", "audio"):
             _send(reply_to, "Please type your question - I can't listen to voice notes.", wa_key, False)
-        return
+        return "ignored: not text"
 
     if is_group:
         if not config.EA_GROUPS:
-            return
+            return "ignored: group"
         text = _strip_trigger(text)
         if not text:
-            return
+            return "ignored: group message without trigger"
 
     if text.startswith("!") and _is_owner(phone):
         out = _owner_command(text, chat_key)
         if out:
             _send(reply_to, out, wa_key, False)
-            return
+            return "owner command answered"
 
     if store.get("paused", False):
-        return
+        return "ignored: paused"
     if not _is_allowed(phone):
         log.info("not allowed: ...%s", phone[-4:])
-        return
+        return "ignored: sender not allowed"
     if not store.note_ask_and_check(phone or chat_key):
         _send(reply_to, "You've asked a lot in the last hour - please try again a little later.",
               wa_key, is_group)
-        return
+        return "rate limited"
 
     t0 = time.time()
     history = store.recent_history(chat_key)
@@ -215,15 +232,16 @@ def handle_event(event):
             _send(reply_to, "I couldn't run the checks just now ({0}). Please try again in a minute."
                   .format(type(e).__name__), wa_key, is_group)
         _notify_owners("Ops EA error: {0}: {1}".format(type(e).__name__, str(e)[:200]), "agent-error")
-        return
+        return "agent error: " + type(e).__name__
 
     secs = time.time() - t0
     store.log_answer(phone, text, res["text"] if not res["silent"] else "[silent]", res["tools"], secs,
                      error=res.get("error"))
     if res["silent"] or not res["text"]:
         log.info("silent (off-topic) for ...%s", phone[-4:])
-        return
+        return "silent (off-topic)"
     store.add_history(chat_key, "user", text)
     store.add_history(chat_key, "assistant", res["text"])
     _send(reply_to, res["text"], wa_key, is_group)
     log.info("answered ...%s in %.1fs, tools=%s", phone[-4:], secs, res["tools"])
+    return "answered"

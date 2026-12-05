@@ -40,6 +40,9 @@ def _work():
             _q.task_done()
 
 
+POLL = {}   # last poll ok / error, for /healthz
+
+
 def _initial_cursor():
     """First start: skip to the end of the feed without answering anything, so
     old messages are never answered. (The gateway's `since` falls back to the
@@ -68,11 +71,15 @@ def _poll():
                     enqueue(ev)
             cursor = body.get("nextAfter", cursor)
             store.put("poll_after", cursor)
+            POLL.update(ok_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), cursor=cursor,
+                        events=POLL.get("events", 0) + len(body.get("events", [])))
             backoff = config.EA_POLL_SECONDS
             if body.get("hasMore"):
                 continue
         except Exception as e:
             log.warning("poll failed: %s", e)
+            POLL.update(error_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), error=type(e).__name__ + " " + str(
+                getattr(getattr(e, "response", None), "status_code", "") or ""))
             backoff = min(backoff * 2, 60)
         time.sleep(backoff)
 
