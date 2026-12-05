@@ -262,8 +262,53 @@ read-only login the MCP server uses
 **Tools** (only for owners, unless `EA_DATA_FOR=allowed`): `db_search`,
 `db_list_tables`, `db_describe_table`, `db_query`.
 
-**Not covered:** HighRise ERP (SQL Server). It was only reachable through the
-MCP server. Adding it needs a read-only SQL Server login for the EA.
+### HighRise ERP
+
+HighRise is the ERP for bookings, payments, collections, purchase and accounts.
+It runs on SQL Server 2025 Express on the SQL VM (`10.10.0.12:1433`), and the EA
+reads it with the read-only SQL login **`alcove_mcp_ro`**
+(`alcove_mcp_server/sql/highrise_readonly_login.sql`). Its env values go in
+`HR_DB_*`; the password comes from
+`.alcove-secrets/highrise-mcp-ro-password.txt`.
+
+**What SQL Server enforces:**
+
+* The login is `db_datareader` in every ERP database, with `DENY EXECUTE`,
+  `INSERT`, `UPDATE` and `DELETE`, and no server roles.
+* **H2KHR (HR/payroll) is never mapped**, so it can't be read at all.
+
+**What the EA enforces** (`ea/highrise.py`, ported from the MCP server's
+`tsqlguard.py`):
+
+* **Statements:** only `SELECT` / `WITH`. Refused:
+  * writes, DDL, `EXEC`, `xp_` / `sp_` procedures;
+  * `USE`, `SET`, `DECLARE`, variables, temp tables, transactions;
+  * `SELECT INTO`, `OPENROWSET` / `OPENQUERY`, `WAITFOR`;
+  * blocking lock hints, and the login/password/identity functions.
+* **Off limits:** system databases, H2KHR and the `sys` /
+  `INFORMATION_SCHEMA` schemas. Use the catalogue tools instead.
+* **Hidden columns:** the same rules as MySQL, including the ERP's own
+  spellings (`CustomerName`, `PANNo`, `BankAccNo`, `UserPwd`).
+* **Load limits:** `LOCK_TIMEOUT` 5 s, `DEADLOCK_PRIORITY LOW`, 20 s per query
+  and 200 rows. The VM has 1 vCPU and 4 GB and is shared with HighRise's own
+  users.
+
+**Tools:** `hr_search`, `hr_list_databases`, `hr_list_tables`,
+`hr_describe_table`, `hr_query`. They're offered to the same people as the
+MySQL tools (`EA_DATA_FOR`).
+
+**Tested live from the office PC, 05-Dec-2026:**
+
+* 27 databases are readable, and H2KHR is not among them.
+* A search for "Booking" found `ControlPanel.dbo.V_Sale_MIS`, with 4,184 rows.
+* `SELECT *` blanked `Customer_Name`, `Mobile`, `Phone_*` and `email`.
+
+**Gotchas:**
+
+* **The VM runs on a desktop PC.** When that PC is off, the ERP tools say "ERP
+  offline" and everything else keeps working.
+* **Prod must be able to reach `10.10.0.12:1433`.** If `/healthz` shows
+  highrise on but answers say it's unreachable, check that route.
 
 ## Optional: faults (`server_faults`)
 

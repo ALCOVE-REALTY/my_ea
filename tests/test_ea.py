@@ -21,7 +21,7 @@ os.environ.update({
     "EA_DB_USER": "alcove_mcp_ro", "EA_DB_PASSWORD": "x",
 })
 
-from ea import agent, config, db, gateway, handler, prom, staff, store, tools  # noqa: E402
+from ea import agent, config, db, gateway, handler, highrise, prom, staff, store, tools  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -287,7 +287,7 @@ def test_agent_offers_data_tools_only_when_asked(monkeypatch):
     agent.answer("q")
     agent.answer("q", use_data=True)
     n = len(tools.TOOLS)
-    assert seen == [(n, False), (n + len(tools.DATA_TOOLS), True)]
+    assert seen == [(n, False), (n + len(tools.data_tools()), True)]
     assert "db_query" in agent.system_prompt(True) and "db_query" not in agent.system_prompt(False)
 
 
@@ -314,3 +314,27 @@ def test_official_numbers_allowed(monkeypatch, sent, fake_agent):
     monkeypatch.setattr(staff, "_fetch", down)
     staff._cache.update(at=0.0, tried=0.0)
     assert staff.is_official("919777000001") and staff.STATUS["error"] == "OSError"
+
+
+def test_highrise_guard():
+    ok = ["SELECT TOP 10 [Booking Amount], booking_date FROM dbo.V_Sale_MIS WHERE booking_date >= '2026-01-01'",
+          "WITH x AS (SELECT 1 AS a) SELECT a FROM x"]
+    for q in ok:
+        highrise.check(q, "ControlPanel")
+    bad = [("SELECT Customer_Name FROM dbo.V_Sale_MIS", "ControlPanel"),
+           ("SELECT [Customer Name] FROM dbo.V_Sale_MIS", "ControlPanel"),
+           ("SELECT UserPwd FROM dbo.Users", "ControlPanel"),
+           ("SELECT * INTO dbo.x FROM dbo.y", "ControlPanel"),
+           ("SELECT 1 EXEC xp_cmdshell 'dir'", "ControlPanel"),
+           ("UPDATE dbo.x SET a = 1", "ControlPanel"),
+           ("SELECT name FROM sys.tables", "ControlPanel"),
+           ("SELECT * FROM master.dbo.sysdatabases", "ControlPanel"),
+           ("SELECT * FROM dbo.Employee", "H2KHR"),
+           ("SELECT * FROM H2KHR.dbo.Salary", "ControlPanel"),
+           ("SELECT * FROM dbo.x WITH (TABLOCKX)", "ControlPanel"),
+           ("SELECT SUSER_SNAME()", "ControlPanel"),
+           ("SELECT * FROM OPENROWSET('SQLNCLI', 'x', 'y')", "ControlPanel"),
+           ("SELECT @@VERSION", "ControlPanel")]
+    for q, d in bad:
+        with pytest.raises(db.QueryRefused):
+            highrise.check(q, d)

@@ -11,9 +11,9 @@ import logging
 
 from flask import Flask, jsonify, request
 
-from ea import config, db, gateway, handler, staff, store, worker
+from ea import config, db, gateway, handler, highrise, staff, store, worker
 
-VERSION = "2026-12-05.5"
+VERSION = "2026-12-05.6"
 
 logging.basicConfig(level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -41,6 +41,7 @@ def healthz():
                     "intake": config.EA_INTAKE, "paused": bool(store.get("paused", False)),
                     "poll": worker.POLL, "last_message": handler.LAST, "last_send_error": handler.SEND_ERRORS,
                     "company_data": ("on for " + config.EA_DATA_FOR) if db.enabled() else "off",
+                    "highrise": ("on for " + config.EA_DATA_FOR) if highrise.enabled() else "off",
                     "official_numbers": staff.STATUS if staff.enabled() else "off"})
 
 

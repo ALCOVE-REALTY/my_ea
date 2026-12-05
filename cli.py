@@ -11,7 +11,7 @@
 import json
 import sys
 
-from ea import config, db, gateway, staff, store, tools
+from ea import config, db, gateway, highrise, staff, store, tools
 
 
 def cmd_check():
@@ -33,6 +33,10 @@ def cmd_check():
     print("\nCompany data (read-only MySQL):", (config.EA_DB_USER + "@" + config.EA_DB_HOST) if db.enabled() else "off")
     if db.enabled():
         text, err = tools.run("db_list_tables", {})
+        print("  ", ("FAILED " + text) if err else text[:400])
+    print("\nHighRise ERP (read-only SQL Server):", (config.HR_DB_USER + "@" + config.HR_DB_HOST) if highrise.enabled() else "off")
+    if highrise.enabled():
+        text, err = tools.run("hr_list_databases", {})
         print("  ", ("FAILED " + text) if err else text[:400])
     if staff.enabled():
         store.init()

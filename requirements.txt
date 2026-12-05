@@ -3,3 +3,4 @@ flask>=3.1,<4
 gunicorn>=23,<28
 requests>=2.32,<3
 pymysql>=1.1,<2
+pymssql>=2.3,<3

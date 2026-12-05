@@ -111,6 +111,12 @@ HTTP_TIMEOUT = _int("EA_HTTP_TIMEOUT", 15)
 # --- Company data (read-only MySQL, the alcove_mcp_ro login; EA_DB_* above) ---------
 # Who gets answers from company data: owners (default) | allowed (everyone the EA answers)
 EA_DATA_FOR = _get("EA_DATA_FOR", "owners").lower()
+# HighRise ERP (SQL Server on the SQL VM) with its read-only login alcove_mcp_ro.
+# Optional: unset HR_DB_HOST = no ERP tools. Offered to the same people as EA_DATA_FOR.
+HR_DB_HOST = _get("HR_DB_HOST")
+HR_DB_PORT = _int("HR_DB_PORT", 1433)
+HR_DB_USER = _get("HR_DB_USER")
+HR_DB_PASSWORD = _get("HR_DB_PASSWORD")
 
 # --- Storage -----------------------------------------------------------------------
 DATA_DIR = _get("DATA_DIR") or os.path.join(_HERE, "state")

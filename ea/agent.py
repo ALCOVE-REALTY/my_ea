@@ -9,7 +9,7 @@ import time
 
 import anthropic
 
-from . import config, db, tools
+from . import config, tools
 
 log = logging.getLogger("ea.agent")
 
@@ -39,10 +39,11 @@ Answer style (WhatsApp):
 {data_rules}{off_topic_rule}"""
 
 _DATA_RULES = """
-Company data (tools named db_*):
+Company data (tools named db_* and hr_*):
 - For this person you can also read the company's databases directly, read-only: alcovedb_2024 (intranet: employee master, delegation tasks, support tickets, ...), alcove_checklist, and one fms_* database per FMS workflow.
 - Work like an analyst: find the table (db_search / db_list_tables), check its columns (db_describe_table), then run ONE focused db_query with schema-qualified tables and a sensible LIMIT. Prefer counts and totals over long lists. If a query fails, read the error and fix it; do not repeat the same query.
 - Employees: STATUS 'INACTIVE' means they have left; leave them out unless asked.
+- HighRise ERP (tools named hr_*, when present): the accounting/sales ERP on SQL Server: bookings, units, customers' payments and dues, collections, purchase, vendors, accounts. Use it for money and booking questions the intranet cannot answer. T-SQL dialect (TOP n, GETDATE(), DATEADD). Its server is small and shared: always aggregate, filter by date, and keep it to one or two queries. If it is unreachable, say the ERP is offline right now.
 - Answer with the figure(s), the date range and the source table in a few words. Lists: at most ~10 lines, say how many more there are.
 - Restricted data (passwords, OTPs, ID numbers, bank, pay, buyer names, personal phone/e-mail/address) is blocked; if asked for it, say it is not available on WhatsApp. Never try to work around a refusal.
 """
@@ -105,7 +106,7 @@ def _create(messages, tool_defs=None, data=False):
 def answer(question, history=None, sender_name=None, use_data=False):
     """Returns dict(text, silent, tools, rounds, error). use_data offers the
     company-data (read-only MySQL) tools too."""
-    data_tools = tools.DATA_TOOLS if (use_data and db.enabled()) else []
+    data_tools = tools.data_tools() if use_data else []
     tool_defs = tools.TOOLS + data_tools
     data = bool(data_tools)
     now = time.strftime("%a %d-%b-%Y %H:%M IST")

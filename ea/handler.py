@@ -22,7 +22,7 @@ import logging
 import re
 import time
 
-from . import agent, config, db, gateway, staff, store
+from . import agent, config, db, gateway, highrise, staff, store
 
 log = logging.getLogger("ea.handler")
 MAX_AGE_SECONDS = 600
@@ -99,7 +99,7 @@ def _notify_owners(text, key):
 
 
 def _may_use_data(phone):
-    if not db.enabled():
+    if not (db.enabled() or highrise.enabled()):
         return False
     return _is_owner(phone) or (config.EA_DATA_FOR == "allowed" and _is_allowed(phone))
 
@@ -119,8 +119,8 @@ def _owner_command(cmd, chat_key):
         rows = store.recent_answers(5)
         lines = ["EA is {0}. Model {1}, intake {2}.".format(
             "PAUSED" if store.get("paused", False) else "running", config.EA_MODEL, config.EA_INTAKE)]
-        lines.append("Company data: " + ("on, read-only, for {0}".format(config.EA_DATA_FOR)
-                                         if db.enabled() else "off") + ".")
+        lines.append("Company data: MySQL {0}, HighRise {1} (read-only, for {2}).".format(
+            "on" if db.enabled() else "off", "on" if highrise.enabled() else "off", config.EA_DATA_FOR))
         if staff.enabled():
             st = staff.STATUS
             lines.append("Official numbers: {0} loaded{1}.".format(

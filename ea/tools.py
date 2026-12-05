@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
-from . import config, db, gateway, prom
+from . import config, db, gateway, highrise, prom
 
 log = logging.getLogger("ea.tools")
 MAX_RESULT_CHARS = 12000
@@ -198,6 +198,63 @@ DATA_TOOLS = [
     },
 ]
 
+HR_TOOLS = [
+    {
+        "name": "hr_search",
+        "description": (
+            "HighRise ERP (SQL Server; bookings, units, collections, payments, purchase, accounts...): finds "
+            "tables and columns whose name contains a word, across every readable ERP database. Start here "
+            "for ERP questions."),
+        "input_schema": {"type": "object", "properties": {"term": {"type": "string"}},
+                         "required": ["term"], "additionalProperties": False},
+    },
+    {
+        "name": "hr_list_databases",
+        "description": "Lists the readable HighRise ERP databases (one per company / module).",
+        "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "hr_list_tables",
+        "description": "Tables and views (with approximate row counts) in one HighRise database.",
+        "input_schema": {"type": "object", "properties": {"database": {"type": "string"}},
+                         "required": ["database"], "additionalProperties": False},
+    },
+    {
+        "name": "hr_describe_table",
+        "description": "Columns of one HighRise table, given as schema.table (usually dbo.Name).",
+        "input_schema": {"type": "object", "properties": {
+            "database": {"type": "string"}, "table": {"type": "string"}},
+            "required": ["database", "table"], "additionalProperties": False},
+    },
+    {
+        "name": "hr_query",
+        "description": (
+            "Runs ONE read-only T-SQL SELECT (or WITH ... SELECT) in one HighRise database. T-SQL syntax: "
+            "TOP n, not LIMIT; square brackets for odd names. 20 s limit, max_rows default 50 (max 200). "
+            "The ERP's VM is small and shared with its users: aggregate in SQL, filter by date, avoid "
+            "scanning whole large tables. Restricted columns (passwords, ID numbers, bank, pay, buyer "
+            "names, personal phone/e-mail/address) are refused or blanked."),
+        "input_schema": {"type": "object", "properties": {
+            "database": {"type": "string"}, "sql": {"type": "string"},
+            "max_rows": {"type": "integer", "description": "1-200, default 50"}},
+            "required": ["database", "sql"], "additionalProperties": False},
+    },
+]
+
+HR_HANDLERS = {
+    "hr_search": lambda a: highrise.search(a["term"]),
+    "hr_list_databases": lambda a: highrise.list_databases(),
+    "hr_list_tables": lambda a: highrise.list_tables(a["database"]),
+    "hr_describe_table": lambda a: highrise.describe(a["database"], a["table"]),
+    "hr_query": lambda a: highrise.query(a["database"], a["sql"], a.get("max_rows")),
+}
+
+
+def data_tools():
+    """Company-data tools that are configured: MySQL and/or HighRise."""
+    return (DATA_TOOLS if db.enabled() else []) + (HR_TOOLS if highrise.enabled() else [])
+
+
 DATA_HANDLERS = {
     "db_search": lambda a: db.search(a["term"]),
     "db_list_tables": lambda a: db.list_tables(a.get("schema")),
@@ -217,6 +274,10 @@ def run(name, args):
         if not db.enabled():
             return "Company data is not configured", True
         fn = DATA_HANDLERS[name]
+    elif name in HR_HANDLERS:
+        if not highrise.enabled():
+            return "HighRise ERP is not configured", True
+        fn = HR_HANDLERS[name]
     if fn is None or (name == "server_faults" and not config.FAULTS_URL):
         return "Unknown tool: " + name, True
     if not isinstance(args, dict):
@@ -227,6 +288,9 @@ def run(name, args):
         text = _clip(json.dumps(result, default=str, ensure_ascii=False))
         log.info("tool %s ok in %.1fs (%d chars)", name, time.time() - t0, len(text))
         return text, False
+    except highrise.HighRiseError as e:
+        log.info("tool %s failed: %s", name, e)
+        return "HighRise error: {0}".format(e), True
     except db.QueryRefused as e:
         log.info("tool %s refused: %s", name, e)
         return "Refused: {0}".format(e), True
@@ -234,7 +298,7 @@ def run(name, args):
         log.warning("tool %s failed: %s", name, e)
         return "Tool failed: {0}: {1}".format(type(e).__name__, str(e)[:400]), True
     except Exception as e:  # noqa: BLE001 - MySQL errors (bad column, timeout) go back to Claude to fix
-        if name in DATA_HANDLERS:
+        if name in DATA_HANDLERS or name in HR_HANDLERS:
             log.info("tool %s failed: %s", name, e)
             return "Query failed: {0}: {1}".format(type(e).__name__, str(e)[:400]), True
         raise
