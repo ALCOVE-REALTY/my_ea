@@ -22,7 +22,7 @@ os.environ.update({
     "EA_SECRET_KEY": "k" * 32, "MCP_BASE_URL": "https://mcp.example",
 })
 
-from ea import agent, config, gateway, handler, mcp, prom, store, tools  # noqa: E402
+from ea import agent, config, gateway, handler, mcp, prom, staff, store, tools  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -390,3 +390,28 @@ def test_self_chat_owner_commands_and_no_echo_loop(sent, fake_agent):
     handler.handle_event(ev("is it slow?", phone=me, fromMe=True,
                             chat={"contactId": "c-x", "kind": "user", "phone": "919800000002"}))
     assert len(fake_agent) == n_asked
+
+
+def test_normalise_official_numbers():
+    assert staff.normalise("98318 56505") == "919831856505"
+    assert staff.normalise(9831856505.0) == "919831856505"
+    assert staff.normalise("9.831856505E9") == "919831856505"
+    assert staff.normalise("+91-98318-56505") == "919831856505"
+    assert staff.normalise("033 2222 3333") is None
+    assert staff.all_numbers("9064462417 / 9598587481") == {"919064462417", "919598587481"}
+
+
+def test_official_numbers_allowed(monkeypatch, sent, fake_agent):
+    monkeypatch.setattr(config, "EA_ALLOW_OFFICIAL", True)
+    monkeypatch.setattr(config, "EA_DB_USER", "ops_ea")
+    staff._cache.update(at=0.0, numbers=frozenset(), tried=0.0)
+    monkeypatch.setattr(staff, "_fetch", lambda: {"919777000001"})
+    handler.handle_event(ev("is the server slow?", phone="919777000001"))
+    handler.handle_event(ev("is the server slow?", phone="919777000009"))
+    assert len(fake_agent) == 1 and fake_agent[0][2] is False      # staff: no company data
+    # MySQL down later: the last good list is kept
+    def down():
+        raise OSError("db down")
+    monkeypatch.setattr(staff, "_fetch", down)
+    staff._cache.update(at=0.0, tried=0.0)
+    assert staff.is_official("919777000001") and staff.STATUS["error"] == "OSError"

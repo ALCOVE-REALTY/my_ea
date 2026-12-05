@@ -80,6 +80,13 @@ EA_POLL_SECONDS = _int("EA_POLL_SECONDS", 4)
 # --- Who may talk to it ----------------------------------------------------------
 EA_OWNER_NUMBERS = _phones("EA_OWNER_NUMBERS")         # can send !pause / !resume / !status
 EA_ALLOWED_NUMBERS = _phones("EA_ALLOWED_NUMBERS")     # "*" = anyone; empty = owners only
+# Also allow every active employee's official mobile (employee_master.Mobile_Official,
+# STATUS <> 'INACTIVE'), read live with a SELECT-only MySQL login (EA_DB_*).
+EA_ALLOW_OFFICIAL = _bool("EA_ALLOW_OFFICIAL", False)
+EA_DB_HOST = _get("EA_DB_HOST", "10.10.0.1")
+EA_DB_PORT = _int("EA_DB_PORT", 3306)
+EA_DB_USER = _get("EA_DB_USER")
+EA_DB_PASSWORD = _get("EA_DB_PASSWORD")
 EA_GROUPS = _bool("EA_GROUPS", False)                  # answer in groups (only when addressed)
 EA_GROUP_TRIGGER = _get("EA_GROUP_TRIGGER", "ea").lower()
 EA_OFF_TOPIC = _get("EA_OFF_TOPIC", "silent").lower()  # silent | reply
@@ -136,6 +143,8 @@ def problems():
         out.append("EA_OWNER_NUMBERS is empty: nobody can pause the EA")
     if MCP_EMAIL and not (EA_PUBLIC_URL and EA_SECRET_KEY):
         out.append("MCP_EMAIL is set but EA_PUBLIC_URL / EA_SECRET_KEY are not: Alcove data is off")
+    if EA_ALLOW_OFFICIAL and not EA_DB_USER:
+        out.append("EA_ALLOW_OFFICIAL=1 but EA_DB_USER is not set: official numbers are not allowed")
     if EA_MCP_FOR not in ("owners", "allowed"):
         out.append("EA_MCP_FOR must be owners or allowed")
     return out

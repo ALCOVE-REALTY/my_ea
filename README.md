@@ -186,6 +186,32 @@ within `EA_HISTORY_MINUTES`. So "since when?" after "is it slow?" works.
 minutes. In silent mode the person who asked gets nothing. Otherwise they get
 "I couldn't run the checks just now".
 
+## Official numbers
+
+With `EA_ALLOW_OFFICIAL=1`, every active employee's official mobile may ask, on
+top of `EA_ALLOWED_NUMBERS`. That means
+`alcovedb_2024.employee_master.Mobile_Official` where `STATUS <> 'INACTIVE'`,
+the same rule the sign-in code (`sms_otp`) uses.
+
+* **Live list.** The EA reads it every 15 minutes (`ea/staff.py`), so joiners
+  get access and leavers lose it without anyone touching the EA. Numbers are
+  cleaned up the same way `sms_otp.mobile()` does it: two numbers in one field
+  and Excel-mangled values are both handled.
+* **Its own login, two columns only.** It uses a SELECT-only MySQL login that
+  can see just `Mobile_Official` and `STATUS`:
+
+  ```sql
+  CREATE USER 'ops_ea'@'10.10.0.2' IDENTIFIED BY '<EA_DB_PASSWORD>';   -- prod
+  CREATE USER 'ops_ea'@'10.10.0.6' IDENTIFIED BY '<EA_DB_PASSWORD>';   -- standby2
+  GRANT SELECT (Mobile_Official, STATUS) ON alcovedb_2024.employee_master TO 'ops_ea'@'10.10.0.2';
+  GRANT SELECT (Mobile_Official, STATUS) ON alcovedb_2024.employee_master TO 'ops_ea'@'10.10.0.6';
+  ```
+* **MySQL down:** the last good list is kept, in memory and in `/data`, so a
+  restart during an outage doesn't lock everyone out. `/healthz` shows
+  `official_numbers: {count, refreshed_at, error}`.
+* **No company data for staff.** Employees get the ops answers only; company
+  data stays owner-only (`EA_MCP_FOR=owners`).
+
 ## Security model
 
 * **Every tool is read-only:** HTTP GETs to health endpoints, Prometheus queries and page probes. So a prompt-injected message can at worst make the EA *say* something wrong; it cannot *do* anything.

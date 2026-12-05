@@ -85,12 +85,17 @@ def _poll():
 
 
 def _housekeeping():
+    from . import staff
     while True:
         try:
             store.prune()
         except Exception:
             log.exception("prune failed")
-        time.sleep(3600)
+        try:
+            staff.numbers()          # load / refresh the official-number list
+        except Exception:
+            log.exception("official numbers failed")
+        time.sleep(staff.REFRESH_SECONDS)
 
 
 def start():

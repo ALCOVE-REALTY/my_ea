@@ -9,7 +9,8 @@ Order of checks (each one can end it silently):
   2. groups only when EA_GROUPS=1 and the message starts with the trigger word
   3. owner commands (!pause !resume !status !forget !connect !disconnect !help)
   4. paused -> nothing
-  5. sender must be an owner or in EA_ALLOWED_NUMBERS ("*" = anyone)
+  5. sender must be an owner, in EA_ALLOWED_NUMBERS ("*" = anyone), or (with
+     EA_ALLOW_OFFICIAL=1) an active employee's official mobile
   6. per-sender hourly limit
   7. Claude answers (or decides it is off-topic and stays silent). Alcove data
      (MCP) tools are offered only to owners, or to every allowed sender when
@@ -21,7 +22,7 @@ import logging
 import re
 import time
 
-from . import agent, config, gateway, mcp, store, tools
+from . import agent, config, gateway, mcp, staff, store, tools
 
 log = logging.getLogger("ea.handler")
 MAX_AGE_SECONDS = 600
@@ -39,7 +40,9 @@ def _is_allowed(phone):
     if _is_owner(phone):
         return True
     allowed = config.EA_ALLOWED_NUMBERS
-    return "*" in allowed or (bool(phone) and phone in allowed)
+    if "*" in allowed or (bool(phone) and phone in allowed):
+        return True
+    return staff.is_official(phone)
 
 
 def _age_seconds(iso_ts):

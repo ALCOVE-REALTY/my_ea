@@ -14,9 +14,9 @@ import logging
 
 from flask import Flask, jsonify, redirect, request
 
-from ea import config, gateway, handler, mcp, store, worker
+from ea import config, gateway, handler, mcp, staff, store, worker
 
-VERSION = "2026-12-05.3"
+VERSION = "2026-12-05.4"
 
 logging.basicConfig(level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -43,7 +43,8 @@ def healthz():
     return jsonify({"ok": True, "version": VERSION, "configured": not config.problems(),
                     "intake": config.EA_INTAKE, "paused": bool(store.get("paused", False)),
                     "poll": worker.POLL, "last_message": handler.LAST, "last_send_error": handler.SEND_ERRORS,
-                    "mcp_connected": bool(mcp.enabled() and mcp.connection())})
+                    "mcp_connected": bool(mcp.enabled() and mcp.connection()),
+                    "official_numbers": staff.STATUS if staff.enabled() else "off"})
 
 
 @app.post("/webhook")
