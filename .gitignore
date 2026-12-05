@@ -1,0 +1,8 @@
+ea.env
+*.env
+!ea.env.example
+state/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/

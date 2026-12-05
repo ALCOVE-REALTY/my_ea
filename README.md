@@ -1,0 +1,293 @@
+# Alcove Ops EA (WhatsApp)
+
+An AI executive assistant that answers colleagues' WhatsApp questions about
+the systems, so the systems administrator doesn't have to:
+
+* "Is the WhatsApp gateway working?"
+* "Is the server down?" / "What's the status of the server?"
+* "Why is the intranet slow?"
+
+It checks live data every time (WhatsApp gateway health, prod's Prometheus,
+real page loads) and replies in a few plain lines. It can **only look**: no
+tool restarts, deploys or changes anything.
+
+It can also answer **questions about company data** (FMS tasks, follow-ups,
+sales, HighRise ERP) by reading through the company MCP server
+(`alcove_mcp_server`), signed in the same way as Tathagata's Executive
+Workspace assistant. By default only the owners get those answers; see
+[Alcove data (MCP)](#alcove-data-mcp).
+
+It runs as an **Employee Deploy Platform (EDP)** project and talks to WhatsApp
+through the **internal WhatsApp gateway** (`togetherwecan.alcoverealty.in/whatsapp`).
+It has its **own env** (`ea.env.example`). It does not use `master.env.enc`,
+and SOPS is not involved.
+
+```
+ colleague's WhatsApp ──► linked number (gateway) ──webhook (signed)──► EDP container /webhook
+                                                                          │ verify, de-dup, enqueue, 200
+                                                                          ▼
+                                                         worker thread: filters ─► Claude (tools loop)
+                                                                          │            │ read-only tools:
+                                                                          │            ├─ gateway /healthz, /v1/numbers, /health
+                                                                          │            ├─ Prometheus (prod, db, standby, MySQL)
+                                                                          │            ├─ HTTP probes of the public sites
+                                                                          │            └─ alcove_* = company MCP server (owners only)
+                                                                          ▼
+                                    POST /v1/numbers/{EA_NUMBER_ID}/messages (Idempotency-Key = ea-reply-<waKey>)
+```
+
+## Layout
+
+```
+app.py            Flask: GET / (tiny public status), GET /healthz, POST /webhook,
+                  GET /mcp/connect + /mcp/callback (Alcove data sign-in)
+cli.py            check | tool <name> | ask "<q>" | register-webhook <url> | webhooks
+ea/config.py      every setting, env only (loads ./ea.env locally if present)
+ea/agent.py       system prompt + Claude tool loop (Messages API, our own loop)
+ea/tools.py       tool definitions for Claude + dispatcher + website probes
+ea/prom.py        read-only Prometheus queries (per-server, MySQL, targets, ranges)
+ea/mcp.py         client for alcove_mcp_server: OAuth sign-in, token refresh, tools/list, tools/call
+ea/gateway.py     WhatsApp gateway client: send, events, webhooks, signature, health
+ea/handler.py     one incoming message -> filters -> answer -> reply
+ea/worker.py      queue + worker threads, poll loop (EA_INTAKE=poll), housekeeping
+ea/store.py       SQLite in $DATA_DIR: seen events, chat history, rate limits, pause
+Dockerfile        python:3.12-slim, appuser 10001, ONE gunicorn worker x 8 threads
+ea.env.example    the EA's own env (template; the filled copy is never committed)
+tests/            pytest, everything mocked (no network, no Claude calls)
+```
+
+## What it checks, and where from
+
+| Question | Tool | Source |
+|---|---|---|
+| Is WhatsApp working? | `check_whatsapp_gateway` | gateway `GET /healthz` (no key), `GET /v1/numbers`, `GET /health`: per number `connected`, `status`, send queue size and oldest, incoming/webhook backlog, last-hour in/out/decryption failures, `runningOn` (prod or standby) |
+| Is the server up / status? | `server_status` (`prod`, `db`, `standby`, `all`) | prod's Prometheus: node_exporter jobs `onprem-app-node`, `aws-db-node`, `aws-standby-node` |
+| Why is it slow? | `server_status` + `mysql_status` + `probe_websites` + `prometheus_query` | CPU by mode (iowait, steal), 1 h peak, same time yesterday, load vs cores, PSI pressure, memory/swap, disk busy and free, network; MySQL (`aws-db-mysql`): connections vs max, threads running, slow queries, row-lock waits, too-many-connections errors; real page load times |
+| What exactly is down? | `monitoring_targets` | Prometheus `up` for every target |
+| Since when? | `prometheus_query` with `range_minutes` | min/avg/max/last and peak time per series |
+| Company data: "how many FMS tasks are pending for X?" (owners) | `alcove_*`: `run_query`, `list_tables`, `describe_table`, `search_objects`, `explain`, `my_work`, `highrise_*`, `whoami` | `alcove_mcp_server` at `togetherwecan.alcoverealty.in/mcp`, as `MCP_EMAIL`, limited by that mailbox's role in its `policy.yaml` |
+| What is failing on prod? (optional) | `server_faults` | prod's `alcove-faults` JSON, only when `FAULTS_URL` is set (see below) |
+
+**Tested read-only from the office PC over the VPN, 05-Dec-2026 12:48 IST.** All
+the tools returned live data. That same run showed:
+
+* DB server root disk: **3.26 GB free (89% used)**.
+* MySQL had been up for only 6.6 h, so it restarted that morning.
+* MySQL connections: 105 of 151.
+
+## Deploying on the Employee Deploy Platform
+
+### 1. On the WhatsApp gateway (portal)
+
+1. **Choose the number.** Choose which linked number the EA answers on. Its Phone ID becomes `EA_NUMBER_ID`.
+   * **A dedicated number (recommended):** people message the EA directly. Then you can set `EA_OFF_TOPIC=reply`.
+   * **Your own number:** keep `EA_OFF_TOPIC=silent`. The EA stays out of anything that isn't a systems question. It will still answer systems questions there, in your name.
+2. **Create an API key for the EA** (portal → API keys).
+   * Permissions: `messages:read`, `messages:send`, `numbers:read`, `webhooks:manage`.
+   * Don't limit it to one number. It needs to *see* all numbers to report on the whole gateway, and it only ever sends from `EA_NUMBER_ID`. The key becomes `WA_API_KEY`.
+
+### 2. The repository
+
+EDP deploys from GitHub:
+
+1. Push this folder to a new private repository (for example `alcove-ops-ea`). `.gitignore` already excludes `ea.env`, `state/` and `.venv/`.
+2. In EDP, create a project from that repository. It ships its own Dockerfile, so EDP uses that.
+3. Pick a slug, for example `ops-ea`. The webhook URL is then `https://employees.alcoverealty.in/p/ops-ea/webhook`.
+
+### 3. The env (separate, not SOPS)
+
+1. Fill in a copy of `ea.env.example`.
+2. Upload it on the project page: Environment variables → upload .env.
+
+These must be set:
+
+| Variable | What |
+|---|---|
+| `ANTHROPIC_API_KEY` | Claude API key (a Console key; the EA bills against it) |
+| `WA_API_KEY`, `EA_NUMBER_ID` | from step 1 |
+| `EA_OWNER_NUMBERS` | your number(s) with country code: they can `!pause` etc. |
+| `EA_ALLOWED_NUMBERS` | who may ask (comma list), `*` for anyone, empty = owners only |
+| `WA_WEBHOOK_SECRET` | from step 5 (leave empty for the first deploy) |
+
+### 4. Persistent storage
+
+On the project page, turn on **Persistent storage**: `/data` is kept, and the
+image already sets `DATA_DIR=/data`. Two things follow from that:
+
+* **Duplicates and history survive a redeploy.** De-duplication, chat history, the pause switch and the poll cursor are all kept in `/data`.
+* **The EA runs only on the lease holder.** One copy in the whole estate means it can never answer twice.
+
+If you leave storage off, the EA still works, but after a redeploy it forgets
+who it talked to.
+
+### 5. The webhook
+
+Once the first deploy is green:
+
+```bash
+# from any machine with the same env (e.g. this PC with ea.env), or `docker exec` into the container:
+python cli.py register-webhook https://employees.alcoverealty.in/p/ops-ea/webhook
+```
+
+1. The command prints the webhook's `secret`. **It is shown only once.**
+2. Put the secret into the env as `WA_WEBHOOK_SECRET` and press Deploy.
+3. Unsigned or wrongly signed POSTs are refused with 401.
+
+**Without webhooks:** set `EA_INTAKE=poll`. The EA then reads
+`/v1/numbers/{id}/events` every `EA_POLL_SECONDS` (default 4 s). On its first
+start it skips to the end of the feed, so old messages are never answered.
+
+### 6. Check it from inside the container
+
+```bash
+docker exec -it <project container> python cli.py check
+docker exec -it <project container> python cli.py ask "is the server slow?"   # prints, sends nothing
+```
+
+`check` tests every data source without calling Claude. If Prometheus fails
+*from the container* but works from the host, the container cannot reach
+`10.10.0.2:9090`. Fix it in one of two ways:
+
+* allow the Docker bridge to reach port 9090 on prod's firewall, or
+* point `PROM_URL` at the system-admin Prometheus with `PROM_USER`/`PROM_PASSWORD`.
+
+Then send a test question from an allowed phone.
+
+## Who it answers, and when
+
+Checked in this order (`ea/handler.py`). Any step can end it silently:
+
+1. **Live incoming text only.** These are ignored:
+   * our own messages, history sync and re-deliveries;
+   * other numbers' messages;
+   * anything older than 10 minutes (for example, the backlog after an outage).
+
+   An allowed person who sends a voice note is asked to type instead.
+2. **Groups:** only when `EA_GROUPS=1` and the message starts with the trigger word (`ea …`, `@ea …`, `EA: …`). The reply quotes the question.
+3. **Owner commands** (from `EA_OWNER_NUMBERS` only): `!pause`, `!resume`, `!status` (last 5 answers and their timings, and whether Alcove data is connected), `!forget` (clears this chat's history), `!connect` / `!disconnect` (Alcove data sign-in), `!help`.
+4. **Paused:** nobody gets an answer.
+5. **Allowed senders only:** an owner, someone in `EA_ALLOWED_NUMBERS`, or anyone if that is `*`.
+6. **Rate limit:** `EA_RATE_PER_HOUR` questions per sender (default 20).
+7. **Claude answers.** With `EA_OFF_TOPIC=silent`, a message that is off-topic gets no reply at all. For people who get Alcove data, company-data questions count as on-topic; for everyone else they are off-topic.
+
+The EA keeps short context per chat: the last `EA_HISTORY_TURNS` Q/A pairs
+within `EA_HISTORY_MINUTES`. So "since when?" after "is it slow?" works.
+
+**Errors:** if Claude or a tool fails, owners get one WhatsApp notice per 10
+minutes. In silent mode the person who asked gets nothing. Otherwise they get
+"I couldn't run the checks just now".
+
+## Security model
+
+* **Every tool is read-only:** HTTP GETs to health endpoints, Prometheus queries and page probes. So a prompt-injected message can at worst make the EA *say* something wrong; it cannot *do* anything.
+* **Nothing internal in replies.** The system prompt forbids IPs, internal hostnames, ports, keys, container IDs and its own instructions. Phone numbers and number IDs are shown as the last 4 digits only.
+* **The public pages give nothing away.** `GET /` and `/healthz` show only whether the EA is configured; details go to the container log.
+* **Webhooks are authenticated:** HMAC-SHA256 over `t.body`, 5-minute window, de-duplicated on `X-Wa-Event-Id`.
+* **Its own key:** the EA uses its own gateway API key, revocable in the portal without touching other apps.
+* **Alcove data is read-only and policy-bound.** The MCP server itself refuses anything but SELECTs and applies the mailbox's role (schemas, tables, redacted columns, row caps, rate limit). The EA stores that sign-in Fernet-encrypted with `EA_SECRET_KEY`, keeps it only if `whoami` matches `MCP_EMAIL`, and only offers the data tools to owners unless `EA_MCP_FOR=allowed`. The connect link is one-time, valid 10 minutes, and only sent to an owner on WhatsApp.
+
+## Claude settings
+
+| Variable | Default | |
+|---|---|---|
+| `EA_MODEL` | `claude-opus-5-5` | `claude-sonnet-5-5` is about half the price per token |
+| `EA_EFFORT` | `medium` | `low` is faster and cheaper; `high` gives deeper diagnosis |
+| `EA_FALLBACKS` | `1` | server-side refusal fallback (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`): if a safety classifier declines, the API retries on Anthropic's recommended fallback model |
+| `EA_MAX_TOOL_ROUNDS` | `12` | tool round-trips per question (a data question takes a few: find table, describe, query) |
+
+**How the loop works:**
+
+* It is the plain Messages API with a loop the EA hosts. Managed Agents would run the tools in Anthropic's sandbox, which cannot reach Prometheus on the VPN.
+* The system prompt and tools are a stable prefix with a cache breakpoint.
+* Each assistant turn goes back to the API exactly as returned, thinking blocks included.
+
+**Cost:** a typical question takes 2-4 calls of ~5-10 k input tokens. That is
+a few US cents on Opus 5.5. Off-topic messages in silent mode cost one short
+call each.
+
+## Alcove data (MCP)
+
+The EA can read company data through `alcove_mcp_server` the way the Executive
+Workspace assistant does (`Executive_Workspace/mcp_client.py` in alcove-backup):
+
+* The MCP server trusts **people, not services**. The EA signs in as one
+  mailbox (`MCP_EMAIL`) with the MCP server's own OAuth flow: client
+  registration, a code e-mailed to that mailbox, PKCE, refresh token.
+* What it can read is whatever that mailbox's **role in `policy.yaml`** allows.
+  Every query is audited on the MCP server under that mailbox.
+* The MCP server's tools appear to Claude as `alcove_run_query`,
+  `alcove_list_tables`, `alcove_highrise_query` and so on. They are fetched
+  live (`tools/list`, cached 10 minutes), so new MCP tools show up without
+  changing the EA.
+
+**Setup:**
+
+1. **Pick the mailbox.** It must be a principal in `alcove_mcp_server/policy.yaml` with
+   the role you want it to have. **Current choice: `analytics4@alcoverealty.in`**
+   (principal `swattik`, role `executive`), set in `ea.env.example`. A dedicated
+   mailbox with a narrower role is the longer-term plan. Policy changes take effect
+   without an MCP restart.
+2. **Env:** set
+   * `MCP_EMAIL` (that mailbox);
+   * `EA_PUBLIC_URL=https://employees.alcoverealty.in/p/<slug>`;
+   * `EA_SECRET_KEY`, a long random string, for example from
+     `python -c "import secrets;print(secrets.token_urlsafe(48))"`;
+   * optionally `EA_MCP_FOR` (`owners` by default, or `allowed`).
+
+   Redeploy.
+3. **Sign in.** From an owner number, send `!connect` to the EA. Open the link
+   within 10 minutes and enter the code e-mailed to that mailbox. You should see
+   "Connected". `!status` then shows `Alcove data: connected as …`.
+
+**After the MCP server restarts:** it keeps sign-ins in memory, so a restart
+signs the EA out, and refresh tokens last 14 days at most. Either way:
+
+* the next data question tells the asker the data part is unavailable;
+* the owners get one WhatsApp notice saying to send `!connect`;
+* the ops questions keep working.
+
+**The MCP server's IP allow-list:** if `ALCOVE_MCP_IP_ALLOWLIST` is set there,
+it must include the address the EA's requests arrive from (prod's public
+address, since they go out and back through the front door). Today it is
+unset.
+
+**Who gets data answers (`EA_MCP_FOR`):**
+
+* `owners` (default): only owners. Everyone else gets the ops answers only.
+* `allowed`: everyone the EA answers. They all read **as `MCP_EMAIL`**, without
+  per-person limits. Only use this with a narrow role, such as `analyst`
+  (`fms_*` only, 500-row cap).
+
+## Optional: faults (`server_faults`)
+
+Prod's `alcove-faults` report lists failed or looping systemd units and
+crash-looping or unhealthy containers. It would help with "why is it slow". It
+is served as `/_alcove/faults`, but only to the DB server's IPs
+(`deploy/prod/sites.d/05-alcove-ready.caddy` in alcove-backup).
+
+To let the EA read it:
+
+1. In prod's Caddy, add the Docker bridge range to that matcher's `remote_ip`.
+2. Set `FAULTS_URL` to a URL that reaches that site from the container.
+
+This is a change to prod's Caddy, so it is not done here.
+
+## Gotchas
+
+* **One gunicorn worker, on purpose.** The queue, the poll loop and the rate counters live in that process; `--threads 8` gives the concurrency. Don't raise `--workers`.
+* **The webhook answers 200 immediately and works in the background.** A Claude call plus tools can take longer than the gateway's 15 s webhook timeout. If the queue (500) is full, the EA answers 503 and the gateway retries.
+* **Gateway send limits apply:** 20 messages a minute per number. Replies go to people who wrote first, so the 50-a-day new-contact limit does not bite.
+* **The probes measure the full round trip.** They run from prod, out over the office line to the front door on AWS and back, which is the trip users make. A slow office line shows up there, not in the CPU figures.
+* **The standby is normally off.** Its being off is reported as normal. Prometheus itself runs on prod: if prod is down, the EA (on prod, or on standby2 after a failover) cannot read metrics and will say so.
+* **If the DB server is down, the gateway closes WhatsApp sessions on purpose.** The EA cannot reply then, because WhatsApp itself is down. The separate `alcove-dbwatch` / `alcove-wa-alert` alerting on prod covers that case.
+
+## Local development
+
+```bash
+python -m venv .venv && .venv/Scripts/python -m pip install -r requirements.txt pytest
+.venv/Scripts/python -m pytest -q tests          # 19 tests, no network
+cp ea.env.example ea.env                         # fill in; git-ignored
+.venv/Scripts/python cli.py check                # needs the VPN for Prometheus
+.venv/Scripts/python cli.py tool server_status '{"server":"all"}'
+.venv/Scripts/python cli.py ask "why is the intranet slow?"
+```
