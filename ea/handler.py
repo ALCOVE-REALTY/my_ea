@@ -78,6 +78,13 @@ def _is_self_chat(msg):
     return bool(chat_phone) and chat_phone in config.EA_OWNER_NUMBERS
 
 
+def _labelled(text, phone):
+    """Replies to anyone but an owner start with the AI label."""
+    if _is_owner(phone) or not config.EA_SIGNATURE:
+        return text
+    return config.EA_SIGNATURE + "\n\n" + text
+
+
 def _send(to, text, wa_key, quote):
     store.put(_sent_key(text), time.time())   # so a self-chat echo of it is never answered
     try:
@@ -181,7 +188,8 @@ def _handle(event):
 
     if msg.get("type") != "text" or not text:
         if not is_group and _is_allowed(phone) and msg.get("type") in ("voice", "audio"):
-            _send(reply_to, "Please type your question - I can't listen to voice notes.", wa_key, False)
+            _send(reply_to, _labelled("Please type your question - I can't listen to voice notes.", phone),
+                  wa_key, False)
         return "ignored: not text"
 
     if is_group:
@@ -203,7 +211,7 @@ def _handle(event):
         log.info("not allowed: ...%s", phone[-4:])
         return "ignored: sender not allowed"
     if not store.note_ask_and_check(phone or chat_key):
-        _send(reply_to, "You've asked a lot in the last hour - please try again a little later.",
+        _send(reply_to, _labelled("You've asked a lot in the last hour - please try again a little later.", phone),
               wa_key, is_group)
         return "rate limited"
 
@@ -217,8 +225,8 @@ def _handle(event):
         log.exception("agent failed")
         store.log_answer(phone, text, None, [], secs, error=type(e).__name__)
         if _is_owner(phone) or config.EA_OFF_TOPIC == "reply":
-            _send(reply_to, "I couldn't run the checks just now ({0}). Please try again in a minute."
-                  .format(type(e).__name__), wa_key, is_group)
+            _send(reply_to, _labelled("I couldn't run the checks just now ({0}). Please try again in a minute."
+                                      .format(type(e).__name__), phone), wa_key, is_group)
         _notify_owners("Ops EA error: {0}: {1}".format(type(e).__name__, str(e)[:200]), "agent-error")
         return "agent error: " + type(e).__name__
 
@@ -230,7 +238,7 @@ def _handle(event):
         return "silent (off-topic)"
     store.add_history(chat_key, "user", text)
     store.add_history(chat_key, "assistant", res["text"])
-    _send(reply_to, res["text"], wa_key, is_group)
+    _send(reply_to, _labelled(res["text"], phone), wa_key, is_group)
     if res.get("admin_note"):
         # Admin-only findings from a colleague's question: privately to the owners,
         # at most once per topic per 6 h (digits ignored, so "3.1 GB" ~ "3.2 GB").

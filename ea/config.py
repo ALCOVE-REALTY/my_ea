@@ -92,6 +92,9 @@ EA_GROUPS = _bool("EA_GROUPS", False)                  # answer in groups (only 
 EA_GROUP_TRIGGER = _get("EA_GROUP_TRIGGER", "ea").lower()
 EA_OFF_TOPIC = _get("EA_OFF_TOPIC", "silent").lower()  # silent | reply
 EA_RATE_PER_HOUR = _int("EA_RATE_PER_HOUR", 20)        # questions per sender per hour
+# First line of every reply to someone who is not an owner, so nobody mistakes
+# the EA for the person whose WhatsApp it runs on. Empty = no label.
+EA_SIGNATURE = os.environ.get("EA_SIGNATURE", "🤖 *Swattik's AI EA* (automated reply)").strip()
 
 # --- Monitoring sources ------------------------------------------------------------
 PROM_URL = _get("PROM_URL", "http://10.10.0.2:9090").rstrip("/")

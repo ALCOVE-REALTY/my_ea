@@ -13,7 +13,7 @@ from flask import Flask, jsonify, request
 
 from ea import config, db, gateway, handler, highrise, staff, store, worker
 
-VERSION = "2026-12-05.7"
+VERSION = "2026-12-05.8"
 
 logging.basicConfig(level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")

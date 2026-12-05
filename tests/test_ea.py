@@ -87,7 +87,8 @@ def test_signature_ok_and_bad():
 
 def test_allowed_sender_gets_answer(sent, fake_agent):
     handler.handle_event(ev("is the server slow?"))
-    assert len(sent) == 1 and sent[0][1] == "All good: is the server slow?"
+    assert len(sent) == 1 and sent[0][1] == config.EA_SIGNATURE + "\n\nAll good: is the server slow?"
+    assert "AI EA" in sent[0][1]
     assert sent[0][2].startswith("ea-reply-")
 
 
@@ -352,6 +353,11 @@ def test_admin_note_goes_to_owner_not_colleague(monkeypatch, sent):
     handler.handle_event(ev("is it slow again?"))
     to_colleague = [t for to, t, k in sent if to == "c-919800000002"]
     to_owner = [t for to, t, k in sent if to == "919800000001"]
-    assert to_colleague == ["Yes, the server is fine right now."] * 2
+    assert to_colleague == [config.EA_SIGNATURE + "\n\nYes, the server is fine right now."] * 2
     assert len(to_owner) == 1 and "3.1 GB" in to_owner[0]
     assert "[[ADMIN]]" not in agent.system_prompt(owner=True) and "[[ADMIN]]" in agent.system_prompt(owner=False)
+
+
+def test_owner_replies_have_no_label(sent, fake_agent):
+    handler.handle_event(ev("is it slow?", phone="919800000001"))
+    assert sent[-1][1] == "All good: is it slow?"
