@@ -18,11 +18,10 @@ os.environ.update({
     "WA_API_KEY": "wag_test", "EA_NUMBER_ID": "num-1", "WA_WEBHOOK_SECRET": "s3cret",
     "EA_OWNER_NUMBERS": "919800000001", "EA_ALLOWED_NUMBERS": "919800000002",
     "EA_GROUPS": "1", "EA_RATE_PER_HOUR": "3",
-    "MCP_EMAIL": "ops-ea@alcoverealty.in", "EA_PUBLIC_URL": "https://employees.example/p/ea",
-    "EA_SECRET_KEY": "k" * 32, "MCP_BASE_URL": "https://mcp.example",
+    "EA_DB_USER": "alcove_mcp_ro", "EA_DB_PASSWORD": "x",
 })
 
-from ea import agent, config, gateway, handler, mcp, prom, staff, store, tools  # noqa: E402
+from ea import agent, config, db, gateway, handler, prom, staff, store, tools  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -237,159 +236,59 @@ def test_prom_error_is_tool_error(monkeypatch):
     assert err and "unreachable" in text
 
 
-# --- Alcove data (MCP) ------------------------------------------------------------------
+# --- company data (read-only MySQL) ---------------------------------------------------
 
-@pytest.fixture
-def fake_mcp_server(monkeypatch):
-    """Stands in for alcove_mcp_server's OAuth + streamable HTTP endpoints."""
-    state = {"who": "ops-ea@alcoverealty.in", "calls": [], "refresh_ok": True}
-    meta = {"registration_endpoint": "https://mcp.example/register", "authorization_endpoint":
-            "https://mcp.example/authorize", "token_endpoint": "https://mcp.example/token",
-            "revocation_endpoint": "https://mcp.example/revoke"}
-
-    class R:
-        def __init__(self, body, status=200, headers=None):
-            self.body, self.status_code, self.headers = body, status, headers or {"Content-Type": "application/json"}
-            self.text = json.dumps(body)
-
-        def json(self):
-            return self.body
-
-        def raise_for_status(self):
-            assert self.status_code < 400
-
-    def get(url, **k):
-        return R(meta)
-
-    def post(url, json=None, data=None, headers=None, **k):
-        if url.endswith("/register"):
-            return R({"client_id": "cid", "client_secret": "csec"})
-        if url.endswith("/token"):
-            if data["grant_type"] == "refresh_token" and not state["refresh_ok"]:
-                return R({"error": "invalid_grant"}, 400)
-            return R({"access_token": "at-" + data["grant_type"], "refresh_token": "rt", "expires_in": 3600})
-        if url.endswith("/revoke"):
-            return R({})
-        method = json["method"]
-        if method == "initialize":
-            return R({"jsonrpc": "2.0", "id": json["id"], "result": {}}, headers={
-                "Content-Type": "application/json", "Mcp-Session-Id": "sid"})
-        if method.startswith("notifications/"):
-            return R({}, 202)
-        if method == "tools/list":
-            return R({"jsonrpc": "2.0", "id": json["id"], "result": {"tools": [
-                {"name": "run_query", "description": "SELECT only", "inputSchema": {
-                    "type": "object", "title": "x", "properties": {"sql": {"type": "string"}}}},
-                {"name": "whoami", "description": "who", "inputSchema": {"type": "object", "properties": {}}}]}})
-        if method == "tools/call":
-            p = json["params"]
-            state["calls"].append((p["name"], p["arguments"], headers["Authorization"]))
-            out = {"email": state["who"]} if p["name"] == "whoami" else {"rows": [[42]]}
-            sse = "event: message\ndata: " + __import__("json").dumps(
-                {"jsonrpc": "2.0", "id": json["id"], "result": {"structuredContent": out}}) + "\n\n"
-            r = R(None, headers={"Content-Type": "text/event-stream"})
-            r.text = sse
-            return r
-        raise AssertionError(url)
-
-    monkeypatch.setattr(mcp.requests, "get", get)
-    monkeypatch.setattr(mcp.requests, "post", post)
-    monkeypatch.setattr(mcp.requests, "delete", lambda *a, **k: R({}))
-    mcp._meta.clear()
-    mcp._tools_cache.clear()
-    return state
+def test_query_guard():
+    ok = ["SELECT COUNT(*) FROM fms_x.tasks WHERE status = 'password reset'",
+          "with t as (select 1) select * from t", "SHOW TABLES FROM fms_x", "explain select 1"]
+    for q in ok:
+        db.check(q)
+    bad = ["SELECT Password FROM alcovedb_2024.employee_master",
+           "select `Mobile_Official` from alcovedb_2024.employee_master",
+           "SELECT 1; DROP TABLE x", "UPDATE t SET a=1", "DELETE FROM t",
+           "SELECT * FROM mysql.user", "SELECT LOAD_FILE('/etc/passwd')", "SELECT SLEEP(10)",
+           "SELECT monthly_gross_salary FROM fms_hr.x", "SELECT * FROM alcovedb_2024.login_otp",
+           "SELECT a INTO OUTFILE '/tmp/x' FROM t", "SELECT pan_no FROM fms_s.c", "SELECT EmpEmailId_Official FROM e"]
+    for q in bad:
+        with pytest.raises(db.QueryRefused):
+            db.check(q)
 
 
-def _connect():
-    link = mcp.new_connect_link()
-    nonce = link.split("t=")[1]
-    url = mcp.begin_connect(nonce)
-    st = url.split("state=")[1].split("&")[0]
-    return nonce, mcp.finish_connect(st, "code1")
+def test_select_star_blanks_restricted_columns(monkeypatch):
+    class Cur:
+        description = [("Emp_Code",), ("Password",), ("Contact_number",), ("STATUS",)]
+        def execute(self, sql, args=None): pass
+        def fetchmany(self, n): return [("AR1", "hunter2", "9831856505", "ACTIVE")]
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+    class Conn:
+        def cursor(self): return Cur()
+    monkeypatch.setattr(db, "_conn", lambda: Conn())
+    r = db.query("SELECT * FROM alcovedb_2024.employee_master")
+    assert r["rows"] == [["AR1", "<hidden>", "<hidden>", "ACTIVE"]]
+    assert set(r["hidden_columns"]) == {"Password", "Contact_number"}
 
 
-def test_mcp_connect_and_tools(fake_mcp_server):
-    nonce, email = _connect()
-    assert email == "ops-ea@alcoverealty.in" and mcp.connection()["email"] == email
-    with pytest.raises(mcp.MCPError):            # one-time link
-        mcp.begin_connect(nonce)
-    defs = mcp.claude_tools()
-    assert [d["name"] for d in defs] == ["alcove_run_query", "alcove_whoami"]
-    assert "title" not in defs[0]["input_schema"]
-    text, err = tools.run("alcove_run_query", {"sql": "SELECT 42"})
-    assert not err and "42" in text
-    assert fake_mcp_server["calls"][-1][:2] == ("run_query", {"sql": "SELECT 42"})
-    # token at rest is encrypted
-    assert "at-authorization_code" not in json.dumps(store.get("mcp:token"))
+def test_data_tool_refusal_goes_back_to_claude():
+    text, err = tools.run("db_query", {"sql": "SELECT Password FROM alcovedb_2024.employee_master"})
+    assert err and text.startswith("Refused")
 
 
-def test_mcp_wrong_mailbox_refused(fake_mcp_server):
-    fake_mcp_server["who"] = "someone.else@alcoverealty.in"
-    with pytest.raises(mcp.MCPError):
-        _connect()
-    assert mcp.connection() is None
-
-
-def test_mcp_signed_out_tells_claude_and_owner(fake_mcp_server, sent):
-    _connect()
-    tok = store.get("mcp:token")
-    tok["expires_at"] = 0
-    store.put("mcp:token", tok)
-    fake_mcp_server["refresh_ok"] = False
-    text, err = tools.run("alcove_run_query", {"sql": "SELECT 1"})
-    assert err and "lapsed" in text and mcp.connection() is None
-    assert [s[0] for s in sent] == ["919800000001"] and "!connect" in sent[0][1]
-
-
-def test_mcp_only_for_owners_by_default(sent, fake_agent):
+def test_data_tools_only_for_owners(sent, fake_agent):
     handler.handle_event(ev("open FMS tasks?"))
     handler.handle_event(ev("open FMS tasks?", phone="919800000001"))
     assert [c[2] for c in fake_agent] == [False, True]
 
 
-def test_connect_command_and_routes(fake_mcp_server, sent):
-    handler.handle_event(ev("!connect", phone="919800000001"))
-    link = sent[-1][1].split("\n")[-1]
-    assert link.startswith("https://employees.example/p/ea/mcp/connect?t=")
-    import app as app_mod
-    c = app_mod.app.test_client()
-    r = c.get("/mcp/connect?t=" + link.split("t=")[1])
-    assert r.status_code == 302 and r.headers["Location"].startswith("https://mcp.example/authorize")
-    st = r.headers["Location"].split("state=")[1].split("&")[0]
-    assert c.get("/mcp/connect?t=" + link.split("t=")[1]).status_code == 400   # used up
-    r = c.get("/mcp/callback?state={0}&code=abc".format(st))
-    assert r.status_code == 200 and b"Connected" in r.data
-    assert c.get("/mcp/callback?state={0}&code=abc".format(st)).status_code == 400  # replay
-
-
 def test_agent_offers_data_tools_only_when_asked(monkeypatch):
-    monkeypatch.setattr(mcp, "claude_tools", lambda: [{"name": "alcove_run_query", "description": "d",
-                                                       "input_schema": {"type": "object"}}])
     seen = []
     monkeypatch.setattr(agent, "_create", lambda m, defs, data: seen.append((len(defs), data)) or
                         _resp("end_turn", [SimpleNamespace(type="text", text="ok")]))
     agent.answer("q")
     agent.answer("q", use_data=True)
     n = len(tools.TOOLS)
-    assert seen == [(n, False), (n + 1, True)]
-    assert "alcove_" in agent.system_prompt(True) and "alcove_" not in agent.system_prompt(False)
-
-
-def test_self_chat_owner_commands_and_no_echo_loop(sent, fake_agent):
-    me = "919800000001"
-    selfmsg = dict(fromMe=True, chat={"contactId": "c-" + me, "kind": "user", "phone": me},
-                   sender={"contactId": "c-" + me, "phone": me, "displayName": "Me"})
-    handler.handle_event(ev("!status", phone=me, **selfmsg))
-    assert sent and sent[-1][0] == "c-" + me and "EA is" in sent[-1][1]
-    handler.handle_event(ev("is the server slow?", phone=me, **selfmsg))
-    assert fake_agent[-1][0] == "is the server slow?" and fake_agent[-1][2] is True   # owner -> data tools
-    n_sent, n_asked = len(sent), len(fake_agent)
-    handler.handle_event(ev(sent[-1][1], phone=me, **selfmsg))       # our reply echoed back
-    assert len(sent) == n_sent and len(fake_agent) == n_asked
-    # fromMe in someone else's chat (the owner replying to a colleague) is never answered
-    handler.handle_event(ev("is it slow?", phone=me, fromMe=True,
-                            chat={"contactId": "c-x", "kind": "user", "phone": "919800000002"}))
-    assert len(fake_agent) == n_asked
+    assert seen == [(n, False), (n + len(tools.DATA_TOOLS), True)]
+    assert "db_query" in agent.system_prompt(True) and "db_query" not in agent.system_prompt(False)
 
 
 def test_normalise_official_numbers():

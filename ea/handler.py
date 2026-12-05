@@ -13,8 +13,8 @@ Order of checks (each one can end it silently):
      EA_ALLOW_OFFICIAL=1) an active employee's official mobile
   6. per-sender hourly limit
   7. Claude answers (or decides it is off-topic and stays silent). Alcove data
-     (MCP) tools are offered only to owners, or to every allowed sender when
-     EA_MCP_FOR=allowed.
+     (read-only MySQL) tools are offered only to owners, or to every allowed
+     sender when EA_DATA_FOR=allowed.
 """
 import datetime
 import hashlib
@@ -22,7 +22,7 @@ import logging
 import re
 import time
 
-from . import agent, config, gateway, mcp, staff, store, tools
+from . import agent, config, db, gateway, staff, store
 
 log = logging.getLogger("ea.handler")
 MAX_AGE_SECONDS = 600
@@ -99,17 +99,9 @@ def _notify_owners(text, key):
 
 
 def _may_use_data(phone):
-    if not mcp.enabled():
+    if not db.enabled():
         return False
-    return _is_owner(phone) or (config.EA_MCP_FOR == "allowed" and _is_allowed(phone))
-
-
-def _mcp_signed_out():
-    _notify_owners("Ops EA: the Alcove data (MCP) sign-in has lapsed - the data server restarted or the "
-                   "14-day sign-in expired. Send !connect to sign in again.", "mcp-signed-out")
-
-
-tools.on_mcp_signed_out = _mcp_signed_out
+    return _is_owner(phone) or (config.EA_DATA_FOR == "allowed" and _is_allowed(phone))
 
 
 def _owner_command(cmd, chat_key):
@@ -123,30 +115,23 @@ def _owner_command(cmd, chat_key):
     if cmd == "!forget":
         store.forget_chat(chat_key)
         return "Forgot this chat's history."
-    if cmd == "!connect":
-        if not mcp.enabled():
-            return "Alcove data is not configured (set MCP_EMAIL, EA_PUBLIC_URL and EA_SECRET_KEY)."
-        return ("Open this link within 10 minutes and sign in as *{0}* (one use only):\n{1}"
-                .format(config.MCP_EMAIL, mcp.new_connect_link()))
-    if cmd == "!disconnect":
-        mcp.disconnect()
-        return "Disconnected from Alcove data."
     if cmd == "!status":
         rows = store.recent_answers(5)
         lines = ["EA is {0}. Model {1}, intake {2}.".format(
             "PAUSED" if store.get("paused", False) else "running", config.EA_MODEL, config.EA_INTAKE)]
-        if mcp.enabled():
-            c = mcp.connection()
-            lines.append("Alcove data: " + ("connected as {0} since {1}".format(
-                c["email"], time.strftime("%d-%b %H:%M", time.localtime(c["connected_at"] or 0)))
-                if c else "NOT connected - send !connect") + " (for {0}).".format(config.EA_MCP_FOR))
+        lines.append("Company data: " + ("on, read-only, for {0}".format(config.EA_DATA_FOR)
+                                         if db.enabled() else "off") + ".")
+        if staff.enabled():
+            st = staff.STATUS
+            lines.append("Official numbers: {0} loaded{1}.".format(
+                st.get("count", 0), ", last error " + st["error"] if st.get("error") else ""))
         for at, sender, q, a, tl, secs, err in rows:
             lines.append("- {0} ...{1}: {2} ({3}s{4})".format(
                 time.strftime("%d-%b %H:%M", time.localtime(at)), (sender or "")[-4:],
                 (q or "")[:40].replace("\n", " "), secs, ", " + err if err else ""))
         return "\n".join(lines)
     if cmd == "!help":
-        return "Commands: !pause  !resume  !status  !forget  !connect  !disconnect"
+        return "Commands: !pause  !resume  !status  !forget"
     return None
 
 

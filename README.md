@@ -11,11 +11,10 @@ It checks live data every time (WhatsApp gateway health, prod's Prometheus,
 real page loads) and replies in a few plain lines. It can **only look**: no
 tool restarts, deploys or changes anything.
 
-It can also answer **questions about company data** (FMS tasks, follow-ups,
-sales, HighRise ERP) by reading through the company MCP server
-(`alcove_mcp_server`), signed in the same way as Tathagata's Executive
-Workspace assistant. By default only the owners get those answers; see
-[Alcove data (MCP)](#alcove-data-mcp).
+It can also answer **questions about company data** (FMS tasks, delegations,
+tickets, checklists) by reading MySQL directly with the read-only
+`alcove_mcp_ro` login. By default only the owners get those answers; see
+[Company data](#company-data-read-only-mysql).
 
 It runs as an **Employee Deploy Platform (EDP)** project and talks to WhatsApp
 through the **internal WhatsApp gateway** (`togetherwecan.alcoverealty.in/whatsapp`).
@@ -31,7 +30,7 @@ and SOPS is not involved.
                                                                           │            ├─ gateway /healthz, /v1/numbers, /health
                                                                           │            ├─ Prometheus (prod, db, standby, MySQL)
                                                                           │            ├─ HTTP probes of the public sites
-                                                                          │            └─ alcove_* = company MCP server (owners only)
+                                                                          │            └─ db_* = read-only MySQL, alcove_mcp_ro (owners only)
                                                                           ▼
                                     POST /v1/numbers/{EA_NUMBER_ID}/messages (Idempotency-Key = ea-reply-<waKey>)
 ```
@@ -39,14 +38,14 @@ and SOPS is not involved.
 ## Layout
 
 ```
-app.py            Flask: GET / (tiny public status), GET /healthz, POST /webhook,
-                  GET /mcp/connect + /mcp/callback (Alcove data sign-in)
+app.py            Flask: GET / (tiny public status), GET /healthz, POST /webhook
 cli.py            check | tool <name> | ask "<q>" | register-webhook <url> | webhooks
 ea/config.py      every setting, env only (loads ./ea.env locally if present)
 ea/agent.py       system prompt + Claude tool loop (Messages API, our own loop)
 ea/tools.py       tool definitions for Claude + dispatcher + website probes
 ea/prom.py        read-only Prometheus queries (per-server, MySQL, targets, ranges)
-ea/mcp.py         client for alcove_mcp_server: OAuth sign-in, token refresh, tools/list, tools/call
+ea/db.py          read-only MySQL tools + the restricted-column guard
+ea/staff.py       live list of active employees' official numbers
 ea/gateway.py     WhatsApp gateway client: send, events, webhooks, signature, health
 ea/handler.py     one incoming message -> filters -> answer -> reply
 ea/worker.py      queue + worker threads, poll loop (EA_INTAKE=poll), housekeeping
@@ -65,7 +64,7 @@ tests/            pytest, everything mocked (no network, no Claude calls)
 | Why is it slow? | `server_status` + `mysql_status` + `probe_websites` + `prometheus_query` | CPU by mode (iowait, steal), 1 h peak, same time yesterday, load vs cores, PSI pressure, memory/swap, disk busy and free, network; MySQL (`aws-db-mysql`): connections vs max, threads running, slow queries, row-lock waits, too-many-connections errors; real page load times |
 | What exactly is down? | `monitoring_targets` | Prometheus `up` for every target |
 | Since when? | `prometheus_query` with `range_minutes` | min/avg/max/last and peak time per series |
-| Company data: "how many FMS tasks are pending for X?" (owners) | `alcove_*`: `run_query`, `list_tables`, `describe_table`, `search_objects`, `explain`, `my_work`, `highrise_*`, `whoami` | `alcove_mcp_server` at `togetherwecan.alcoverealty.in/mcp`, as `MCP_EMAIL`, limited by that mailbox's role in its `policy.yaml` |
+| Company data, e.g. "how many FMS tasks are pending for X?" (owners) | `db_search`, `db_list_tables`, `db_describe_table`, `db_query` | MySQL as `alcove_mcp_ro` (read-only), restricted columns hidden |
 | What is failing on prod? (optional) | `server_faults` | prod's `alcove-faults` JSON, only when `FAULTS_URL` is set (see below) |
 
 **Tested read-only from the office PC over the VPN, 05-Dec-2026 12:48 IST.** All
@@ -173,11 +172,11 @@ Checked in this order (`ea/handler.py`). Any step can end it silently:
    * The EA's own replies are never answered: the gateway suppresses echoes of
      what it sent, and the EA also skips any text it sent in the last hour.
 2. **Groups:** only when `EA_GROUPS=1` and the message starts with the trigger word (`ea …`, `@ea …`, `EA: …`). The reply quotes the question.
-3. **Owner commands** (from `EA_OWNER_NUMBERS` only): `!pause`, `!resume`, `!status` (last 5 answers and their timings, and whether Alcove data is connected), `!forget` (clears this chat's history), `!connect` / `!disconnect` (Alcove data sign-in), `!help`.
+3. **Owner commands** (from `EA_OWNER_NUMBERS` only): `!pause`, `!resume`, `!status` (last 5 answers and their timings, company data on/off, official numbers loaded), `!forget` (clears this chat's history), `!help`.
 4. **Paused:** nobody gets an answer.
 5. **Allowed senders only:** an owner, someone in `EA_ALLOWED_NUMBERS`, or anyone if that is `*`.
 6. **Rate limit:** `EA_RATE_PER_HOUR` questions per sender (default 20).
-7. **Claude answers.** With `EA_OFF_TOPIC=silent`, a message that is off-topic gets no reply at all. For people who get Alcove data, company-data questions count as on-topic; for everyone else they are off-topic.
+7. **Claude answers.** With `EA_OFF_TOPIC=silent`, a message that is off-topic gets no reply at all. For people who get company data, those questions count as on-topic; for everyone else they are off-topic.
 
 The EA keeps short context per chat: the last `EA_HISTORY_TURNS` Q/A pairs
 within `EA_HISTORY_MINUTES`. So "since when?" after "is it slow?" works.
@@ -197,20 +196,13 @@ the same rule the sign-in code (`sms_otp`) uses.
   get access and leavers lose it without anyone touching the EA. Numbers are
   cleaned up the same way `sms_otp.mobile()` does it: two numbers in one field
   and Excel-mangled values are both handled.
-* **Its own login, two columns only.** It uses a SELECT-only MySQL login that
-  can see just `Mobile_Official` and `STATUS`:
-
-  ```sql
-  CREATE USER 'ops_ea'@'10.10.0.2' IDENTIFIED BY '<EA_DB_PASSWORD>';   -- prod
-  CREATE USER 'ops_ea'@'10.10.0.6' IDENTIFIED BY '<EA_DB_PASSWORD>';   -- standby2
-  GRANT SELECT (Mobile_Official, STATUS) ON alcovedb_2024.employee_master TO 'ops_ea'@'10.10.0.2';
-  GRANT SELECT (Mobile_Official, STATUS) ON alcovedb_2024.employee_master TO 'ops_ea'@'10.10.0.6';
-  ```
+* **Same login as company data.** It reads through the read-only
+  `alcove_mcp_ro` login (`EA_DB_*`), so no extra MySQL account is needed.
 * **MySQL down:** the last good list is kept, in memory and in `/data`, so a
   restart during an outage doesn't lock everyone out. `/healthz` shows
   `official_numbers: {count, refreshed_at, error}`.
 * **No company data for staff.** Employees get the ops answers only; company
-  data stays owner-only (`EA_MCP_FOR=owners`).
+  data stays owner-only (`EA_DATA_FOR=owners`).
 
 ## Security model
 
@@ -219,7 +211,7 @@ the same rule the sign-in code (`sms_otp`) uses.
 * **The public pages give nothing away.** `GET /` and `/healthz` show only whether the EA is configured; details go to the container log.
 * **Webhooks are authenticated:** HMAC-SHA256 over `t.body`, 5-minute window, de-duplicated on `X-Wa-Event-Id`.
 * **Its own key:** the EA uses its own gateway API key, revocable in the portal without touching other apps.
-* **Alcove data is read-only and policy-bound.** The MCP server itself refuses anything but SELECTs and applies the mailbox's role (schemas, tables, redacted columns, row caps, rate limit). The EA stores that sign-in Fernet-encrypted with `EA_SECRET_KEY`, keeps it only if `whoami` matches `MCP_EMAIL`, and only offers the data tools to owners unless `EA_MCP_FOR=allowed`. The connect link is one-time, valid 10 minutes, and only sent to an owner on WhatsApp.
+* **Company data is read-only twice over.** MySQL allows the `alcove_mcp_ro` login SELECT only, and the EA additionally refuses restricted columns (see [Company data](#company-data-read-only-mysql)). Only owners get those tools unless `EA_DATA_FOR=allowed`.
 
 ## Claude settings
 
@@ -240,58 +232,38 @@ the same rule the sign-in code (`sms_otp`) uses.
 a few US cents on Opus 5.5. Off-topic messages in silent mode cost one short
 call each.
 
-## Alcove data (MCP)
+## Company data (read-only MySQL)
 
-The EA can read company data through `alcove_mcp_server` the way the Executive
-Workspace assistant does (`Executive_Workspace/mcp_client.py` in alcove-backup):
+Owners can also ask about company data: FMS tasks, delegations, tickets,
+checklists and so on. The EA reads MySQL directly as **`alcove_mcp_ro`**, the
+read-only login the MCP server uses
+(`alcove_mcp_server/sql/mcp_readonly_user.sql`). Its env values are copied from
+`MCP__ALCOVE_MCP_MYSQL_*` in `master.env.enc` into the EA's own `EA_DB_*`.
 
-* The MCP server trusts **people, not services**. The EA signs in as one
-  mailbox (`MCP_EMAIL`) with the MCP server's own OAuth flow: client
-  registration, a code e-mailed to that mailbox, PKCE, refresh token.
-* What it can read is whatever that mailbox's **role in `policy.yaml`** allows.
-  Every query is audited on the MCP server under that mailbox.
-* The MCP server's tools appear to Claude as `alcove_run_query`,
-  `alcove_list_tables`, `alcove_highrise_query` and so on. They are fetched
-  live (`tools/list`, cached 10 minutes), so new MCP tools show up without
-  changing the EA.
+**What MySQL enforces:**
 
-**Setup:**
+* SELECT only, on `alcovedb_2024`, `alcove_checklist` and `fms_*`.
+* 0 updates, 8 connections and 2000 queries an hour. These caps are **shared
+  with the MCP server**.
+* Logins only from prod (10.10.0.2) and standby2 (10.10.0.6).
 
-1. **Pick the mailbox.** It must be a principal in `alcove_mcp_server/policy.yaml` with
-   the role you want it to have. **Current choice: `analytics4@alcoverealty.in`**
-   (principal `swattik`, role `executive`), set in `ea.env.example`. A dedicated
-   mailbox with a narrower role is the longer-term plan. Policy changes take effect
-   without an MCP restart.
-2. **Env:** set
-   * `MCP_EMAIL` (that mailbox);
-   * `EA_PUBLIC_URL=https://employees.alcoverealty.in/p/<slug>`;
-   * `EA_SECRET_KEY`, a long random string, for example from
-     `python -c "import secrets;print(secrets.token_urlsafe(48))"`;
-   * optionally `EA_MCP_FOR` (`owners` by default, or `allowed`).
+**What the EA enforces** (`ea/db.py`). These are ported from the MCP server's
+`policy.yaml`, because without the MCP server nothing else applies them:
 
-   Redeploy.
-3. **Sign in.** From an owner number, send `!connect` to the EA. Open the link
-   within 10 minutes and enter the code e-mailed to that mailbox. You should see
-   "Connected". `!status` then shows `Alcove data: connected as …`.
+* **Hidden columns.** Passwords (the employee master keeps them in plain text),
+  OTPs, tokens, PAN, Aadhaar, bank details, pay, buyer names, and personal
+  phone, e-mail and address. A query that names one is refused, and
+  `SELECT *` blanks them as `<hidden>`.
+* **Query limits.** System schemas are refused. One statement only:
+  `SELECT`, `WITH`, `SHOW`, `DESCRIBE` or `EXPLAIN`. No file access, locks,
+  `SLEEP` or prepared statements. The session is read-only, with a 15 s limit
+  and a 200-row cap.
 
-**After the MCP server restarts:** it keeps sign-ins in memory, so a restart
-signs the EA out, and refresh tokens last 14 days at most. Either way:
+**Tools** (only for owners, unless `EA_DATA_FOR=allowed`): `db_search`,
+`db_list_tables`, `db_describe_table`, `db_query`.
 
-* the next data question tells the asker the data part is unavailable;
-* the owners get one WhatsApp notice saying to send `!connect`;
-* the ops questions keep working.
-
-**The MCP server's IP allow-list:** if `ALCOVE_MCP_IP_ALLOWLIST` is set there,
-it must include the address the EA's requests arrive from (prod's public
-address, since they go out and back through the front door). Today it is
-unset.
-
-**Who gets data answers (`EA_MCP_FOR`):**
-
-* `owners` (default): only owners. Everyone else gets the ops answers only.
-* `allowed`: everyone the EA answers. They all read **as `MCP_EMAIL`**, without
-  per-person limits. Only use this with a narrow role, such as `analyst`
-  (`fms_*` only, 500-row cap).
+**Not covered:** HighRise ERP (SQL Server). It was only reachable through the
+MCP server. Adding it needs a read-only SQL Server login for the EA.
 
 ## Optional: faults (`server_faults`)
 

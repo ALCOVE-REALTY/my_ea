@@ -1,6 +1,6 @@
 """The EA's tools. Every one of them only READS: health endpoints, Prometheus,
-HTTP probes, and (optionally) Alcove data through the company MCP server, whose
-own policy only allows SELECTs. There is no tool that restarts, deploys or
+HTTP probes, and (for owners) company data through a read-only MySQL login
+whose grant only allows SELECT. There is no tool that restarts, deploys or
 changes anything, so a crafted WhatsApp message cannot make the EA do damage.
 """
 import json
@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
-from . import config, gateway, mcp, prom
+from . import config, db, gateway, prom
 
 log = logging.getLogger("ea.tools")
 MAX_RESULT_CHARS = 12000
@@ -162,39 +162,61 @@ HANDLERS = {
 }
 
 
+DATA_TOOLS = [
+    {
+        "name": "db_search",
+        "description": (
+            "Finds company tables and columns whose name contains a word (e.g. 'followup', 'booking', "
+            "'delegation', 'checklist'). Schemas: alcovedb_2024 (intranet: employees, delegation tasks, "
+            "tickets, ...), alcove_checklist, fms_* (one database per FMS workflow). Start here."),
+        "input_schema": {"type": "object", "properties": {"term": {"type": "string"}},
+                         "required": ["term"], "additionalProperties": False},
+    },
+    {
+        "name": "db_list_tables",
+        "description": "Lists the readable databases, or the tables (with approximate row counts) in one of them.",
+        "input_schema": {"type": "object", "properties": {"schema": {"type": "string"}},
+                         "additionalProperties": False},
+    },
+    {
+        "name": "db_describe_table",
+        "description": "Columns and types of one table, given as schema.table. Restricted columns are not shown.",
+        "input_schema": {"type": "object", "properties": {"table": {"type": "string"}},
+                         "required": ["table"], "additionalProperties": False},
+    },
+    {
+        "name": "db_query",
+        "description": (
+            "Runs ONE read-only MySQL SELECT (or WITH/SHOW/EXPLAIN) on the company databases and returns "
+            "columns and rows (max_rows default 50, at most 200; 15 s limit). Always qualify tables as "
+            "schema.table. Passwords, OTPs, tokens, ID numbers, bank, pay, buyer names and personal "
+            "phone/e-mail/address are restricted: a query naming them is refused, and SELECT * blanks them."),
+        "input_schema": {"type": "object", "properties": {
+            "sql": {"type": "string"},
+            "max_rows": {"type": "integer", "description": "1-200, default 50"}},
+            "required": ["sql"], "additionalProperties": False},
+    },
+]
+
+DATA_HANDLERS = {
+    "db_search": lambda a: db.search(a["term"]),
+    "db_list_tables": lambda a: db.list_tables(a.get("schema")),
+    "db_describe_table": lambda a: db.describe(a["table"]),
+    "db_query": lambda a: db.query(a["sql"], a.get("max_rows")),
+}
+
+
 def _clip(text):
     return text if len(text) <= MAX_RESULT_CHARS else text[:MAX_RESULT_CHARS] + " ... [truncated]"
 
 
-def _run_mcp(name, args):
-    t0 = time.time()
-    try:
-        result = mcp.call(name, args)
-    except mcp.NotConnected:
-        log.warning("MCP tool %s: not connected", name)
-        on_mcp_signed_out()
-        return ("The connection to Alcove data has lapsed (the data server restarted or the sign-in "
-                "expired). Tell the user the data part is unavailable right now and the systems "
-                "administrator has been asked to reconnect it."), True
-    except (mcp.MCPError, requests.RequestException) as e:
-        log.warning("MCP tool %s failed: %s", name, e)
-        return "Tool failed: {0}".format(str(e)[:600]), True
-    text = result if isinstance(result, str) else json.dumps(result, default=str, ensure_ascii=False)
-    log.info("MCP tool %s ok in %.1fs (%d chars)", name, time.time() - t0, len(text))
-    return _clip(text), False
-
-
-def on_mcp_signed_out():
-    """Replaced by the handler at import time (WhatsApp nudge to the owners)."""
-
-
 def run(name, args):
     """Returns (text_for_the_model, is_error)."""
-    if name.startswith(mcp.PREFIX):
-        if not isinstance(args, dict):
-            return "Tool input must be an object", True
-        return _run_mcp(name, args)
     fn = HANDLERS.get(name)
+    if name in DATA_HANDLERS:
+        if not db.enabled():
+            return "Company data is not configured", True
+        fn = DATA_HANDLERS[name]
     if fn is None or (name == "server_faults" and not config.FAULTS_URL):
         return "Unknown tool: " + name, True
     if not isinstance(args, dict):
@@ -205,6 +227,14 @@ def run(name, args):
         text = _clip(json.dumps(result, default=str, ensure_ascii=False))
         log.info("tool %s ok in %.1fs (%d chars)", name, time.time() - t0, len(text))
         return text, False
+    except db.QueryRefused as e:
+        log.info("tool %s refused: %s", name, e)
+        return "Refused: {0}".format(e), True
     except (prom.PromError, requests.RequestException, ValueError, KeyError) as e:
         log.warning("tool %s failed: %s", name, e)
         return "Tool failed: {0}: {1}".format(type(e).__name__, str(e)[:400]), True
+    except Exception as e:  # noqa: BLE001 - MySQL errors (bad column, timeout) go back to Claude to fix
+        if name in DATA_HANDLERS:
+            log.info("tool %s failed: %s", name, e)
+            return "Query failed: {0}: {1}".format(type(e).__name__, str(e)[:400]), True
+        raise

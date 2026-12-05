@@ -9,7 +9,7 @@ import time
 
 import anthropic
 
-from . import config, mcp, tools
+from . import config, db, tools
 
 log = logging.getLogger("ea.agent")
 
@@ -39,17 +39,18 @@ Answer style (WhatsApp):
 {data_rules}{off_topic_rule}"""
 
 _DATA_RULES = """
-Alcove business data (tools named alcove_*):
-- For this person you can also read the company's data (intrasite / FMS / HighRise ERP, read-only) through the company MCP server. What you may see is decided by that server's policy; a refusal from it is final, do not try to get around it.
-- Work like an analyst: find the right table (search_objects / list_tables), check its columns (describe_table), then run ONE focused SELECT with a sensible LIMIT. Prefer counts and totals over long lists.
-- Answer the question with the figure(s), the date range and where it came from in a few words. Lists: at most ~10 lines, say how many more there are.
-- Do not send personal details (phone numbers, e-mail addresses, PAN/Aadhaar, salaries, bank details) on WhatsApp even if a query returns them.
+Company data (tools named db_*):
+- For this person you can also read the company's databases directly, read-only: alcovedb_2024 (intranet: employee master, delegation tasks, support tickets, ...), alcove_checklist, and one fms_* database per FMS workflow.
+- Work like an analyst: find the table (db_search / db_list_tables), check its columns (db_describe_table), then run ONE focused db_query with schema-qualified tables and a sensible LIMIT. Prefer counts and totals over long lists. If a query fails, read the error and fix it; do not repeat the same query.
+- Employees: STATUS 'INACTIVE' means they have left; leave them out unless asked.
+- Answer with the figure(s), the date range and the source table in a few words. Lists: at most ~10 lines, say how many more there are.
+- Restricted data (passwords, OTPs, ID numbers, bank, pay, buyer names, personal phone/e-mail/address) is blocked; if asked for it, say it is not available on WhatsApp. Never try to work around a refusal.
 """
 
 
 _OFF_TOPIC_SILENT_DATA = (
-    "- Scope: IT systems questions AND questions about Alcove's business data (FMS tasks, follow-ups, "
-    "sales, ERP figures, etc.). This number may also be the administrator's personal WhatsApp: if a "
+    "- Scope: IT systems questions AND questions about Alcove's company data (FMS tasks, follow-ups, "
+    "delegations, tickets, checklists, etc.). This number may also be the administrator's personal WhatsApp: if a "
     "message is anything else (greetings without a question, personal chat, forwarded content), reply "
     "with exactly " + SILENT + " and nothing else, without calling tools.")
 _OFF_TOPIC_REPLY_DATA = (
@@ -103,8 +104,8 @@ def _create(messages, tool_defs=None, data=False):
 
 def answer(question, history=None, sender_name=None, use_data=False):
     """Returns dict(text, silent, tools, rounds, error). use_data offers the
-    Alcove MCP tools too (when connected)."""
-    data_tools = mcp.claude_tools() if use_data else []
+    company-data (read-only MySQL) tools too."""
+    data_tools = tools.DATA_TOOLS if (use_data and db.enabled()) else []
     tool_defs = tools.TOOLS + data_tools
     data = bool(data_tools)
     now = time.strftime("%a %d-%b-%Y %H:%M IST")

@@ -80,8 +80,9 @@ EA_POLL_SECONDS = _int("EA_POLL_SECONDS", 4)
 # --- Who may talk to it ----------------------------------------------------------
 EA_OWNER_NUMBERS = _phones("EA_OWNER_NUMBERS")         # can send !pause / !resume / !status
 EA_ALLOWED_NUMBERS = _phones("EA_ALLOWED_NUMBERS")     # "*" = anyone; empty = owners only
-# Also allow every active employee's official mobile (employee_master.Mobile_Official,
-# STATUS <> 'INACTIVE'), read live with a SELECT-only MySQL login (EA_DB_*).
+# Read-only MySQL login (alcove_mcp_ro): company-data questions and the official-number
+# list. EA_ALLOW_OFFICIAL=1 also lets every active employee's official mobile ask
+# (employee_master.Mobile_Official, STATUS <> 'INACTIVE').
 EA_ALLOW_OFFICIAL = _bool("EA_ALLOW_OFFICIAL", False)
 EA_DB_HOST = _get("EA_DB_HOST", "10.10.0.1")
 EA_DB_PORT = _int("EA_DB_PORT", 3306)
@@ -107,17 +108,9 @@ PROBE_URLS = [u.strip() for u in _get(
 ).split(",") if u.strip()]
 HTTP_TIMEOUT = _int("EA_HTTP_TIMEOUT", 15)
 
-# --- Alcove data through the company MCP server (optional) --------------------------
-# Same sign-in as the Executive Workspace assistant: OAuth as ONE mailbox, whose
-# role in alcove_mcp_server/policy.yaml decides what can be read. Enabled when
-# MCP_EMAIL, EA_PUBLIC_URL and EA_SECRET_KEY are all set.
-MCP_BASE_URL = _get("MCP_BASE_URL", "https://togetherwecan.alcoverealty.in").rstrip("/")
-MCP_PATH = _get("MCP_PATH", "/mcp")
-MCP_EMAIL = _get("MCP_EMAIL").lower()                  # the mailbox the EA signs in as
-EA_PUBLIC_URL = _get("EA_PUBLIC_URL").rstrip("/")      # https://employees.alcoverealty.in/p/<slug>
-EA_SECRET_KEY = _get("EA_SECRET_KEY")                  # encrypts the stored MCP token
-# Who may get answers from Alcove data: owners (default) | allowed (everyone the EA answers)
-EA_MCP_FOR = _get("EA_MCP_FOR", "owners").lower()
+# --- Company data (read-only MySQL, the alcove_mcp_ro login; EA_DB_* above) ---------
+# Who gets answers from company data: owners (default) | allowed (everyone the EA answers)
+EA_DATA_FOR = _get("EA_DATA_FOR", "owners").lower()
 
 # --- Storage -----------------------------------------------------------------------
 DATA_DIR = _get("DATA_DIR") or os.path.join(_HERE, "state")
@@ -141,10 +134,8 @@ def problems():
         out.append("EA_INTAKE must be webhook or poll")
     if not EA_OWNER_NUMBERS:
         out.append("EA_OWNER_NUMBERS is empty: nobody can pause the EA")
-    if MCP_EMAIL and not (EA_PUBLIC_URL and EA_SECRET_KEY):
-        out.append("MCP_EMAIL is set but EA_PUBLIC_URL / EA_SECRET_KEY are not: Alcove data is off")
     if EA_ALLOW_OFFICIAL and not EA_DB_USER:
         out.append("EA_ALLOW_OFFICIAL=1 but EA_DB_USER is not set: official numbers are not allowed")
-    if EA_MCP_FOR not in ("owners", "allowed"):
-        out.append("EA_MCP_FOR must be owners or allowed")
+    if EA_DATA_FOR not in ("owners", "allowed"):
+        out.append("EA_DATA_FOR must be owners or allowed")
     return out

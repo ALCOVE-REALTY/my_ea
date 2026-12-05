@@ -3,7 +3,7 @@
   python cli.py check                 settings + every data source, no Claude call
   python cli.py tool <name> [json]    run one tool and print what Claude would see
   python cli.py ask "<question>"      full answer via Claude, printed (nothing sent on WhatsApp)
-  python cli.py ask --data "<q>"      same, with the Alcove data (MCP) tools offered
+  python cli.py ask --data "<q>"      same, with the company-data (read-only MySQL) tools offered
   python cli.py register-webhook <public-url-of-/webhook>
                                       create the gateway webhook; prints the secret ONCE
   python cli.py webhooks              list this key's webhooks
@@ -11,7 +11,7 @@
 import json
 import sys
 
-from ea import config, gateway, mcp, store, tools
+from ea import config, db, gateway, staff, store, tools
 
 
 def cmd_check():
@@ -30,14 +30,13 @@ def cmd_check():
     print("  ", text[:600])
     print("\nWebsite probes:")
     print("  ", tools.run("probe_websites", {})[0])
-    print("\nAlcove data (MCP):", config.MCP_BASE_URL + config.MCP_PATH if mcp.enabled() else "not configured")
-    if mcp.enabled():
+    print("\nCompany data (read-only MySQL):", (config.EA_DB_USER + "@" + config.EA_DB_HOST) if db.enabled() else "off")
+    if db.enabled():
+        text, err = tools.run("db_list_tables", {})
+        print("  ", ("FAILED " + text) if err else text[:400])
+    if staff.enabled():
         store.init()
-        conn = mcp.connection()
-        print("   sign-in:", "connected as " + conn["email"] if conn else "NOT connected (send !connect)")
-        if conn:
-            names = [t["name"] for t in mcp.claude_tools()]
-            print("   tools:", ", ".join(names) or "none (sign-in lapsed or server down)")
+        print("   official numbers loaded:", len(staff.numbers()), staff.STATUS.get("error") or "")
 
 
 def cmd_tool(name, args_json="{}"):
