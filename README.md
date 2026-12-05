@@ -163,6 +163,15 @@ Checked in this order (`ea/handler.py`). Any step can end it silently:
    * anything older than 10 minutes (for example, the backlog after an outage).
 
    An allowed person who sends a voice note is asked to type instead.
+
+   **If the EA is linked on the owner's own WhatsApp** (as now: number "my-ea"),
+   the owner can't message the EA from another phone. Instead, whatever the owner
+   types in their **"Message yourself"** chat is handled as the owner talking to
+   the EA: commands and questions, answered in that chat.
+   * Your own messages in any *other* chat, such as your replies to colleagues,
+     are never treated as questions.
+   * The EA's own replies are never answered: the gateway suppresses echoes of
+     what it sent, and the EA also skips any text it sent in the last hour.
 2. **Groups:** only when `EA_GROUPS=1` and the message starts with the trigger word (`ea …`, `@ea …`, `EA: …`). The reply quotes the question.
 3. **Owner commands** (from `EA_OWNER_NUMBERS` only): `!pause`, `!resume`, `!status` (last 5 answers and their timings, and whether Alcove data is connected), `!forget` (clears this chat's history), `!connect` / `!disconnect` (Alcove data sign-in), `!help`.
 4. **Paused:** nobody gets an answer.

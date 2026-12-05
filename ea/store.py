@@ -122,3 +122,4 @@ def prune():
     _run("DELETE FROM asks WHERE at < ?", (time.time() - 7200,))
     _run("DELETE FROM answers WHERE at < ?", (time.time() - 30 * 86400,))
     _run("DELETE FROM kv WHERE v = 'null'")   # spent connect links / sign-ins
+    _run("DELETE FROM kv WHERE k LIKE 'sent:%' AND CAST(v AS REAL) < ?", (time.time() - 3600,))

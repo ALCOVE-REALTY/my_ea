@@ -2,7 +2,10 @@
 
 Order of checks (each one can end it silently):
   1. only live, incoming text messages (not ours, not history, not re-deliveries,
-     not older than 10 minutes, e.g. after an outage)
+     not older than 10 minutes, e.g. after an outage). Exception: when the EA is
+     linked on the owner's own WhatsApp, what the owner types in "Message
+     yourself" (fromMe, self-chat) is treated as the owner talking to the EA;
+     the EA's own replies never are (gateway echo suppression + a sent-text guard).
   2. groups only when EA_GROUPS=1 and the message starts with the trigger word
   3. owner commands (!pause !resume !status !forget !connect !disconnect !help)
   4. paused -> nothing
@@ -13,6 +16,7 @@ Order of checks (each one can end it silently):
      EA_MCP_FOR=allowed.
 """
 import datetime
+import hashlib
 import logging
 import re
 import time
@@ -55,7 +59,24 @@ def _strip_trigger(text):
     return m.group(1).strip() if m else None
 
 
+def _sent_key(text):
+    return "sent:" + hashlib.sha256((text or "").strip().encode()).hexdigest()[:32]
+
+
+def _is_self_chat(msg):
+    """The owner typing in their own "Message yourself" chat on the linked number."""
+    chat = msg.get("chat") or {}
+    if not msg.get("fromMe") or chat.get("kind") == "group":
+        return False
+    # Only by phone: in a 1:1 chat the gateway may give sender == chat contact
+    # even for our own messages, so a contactId comparison would turn the
+    # owner's replies to colleagues into questions.
+    chat_phone = _digits(chat.get("phone"))
+    return bool(chat_phone) and chat_phone in config.EA_OWNER_NUMBERS
+
+
 def _send(to, text, wa_key, quote):
+    store.put(_sent_key(text), time.time())   # so a self-chat echo of it is never answered
     try:
         gateway.send_text(to, text, "ea-reply-" + wa_key, reply_to_wa_key=wa_key if quote else None)
     except Exception as e:
@@ -120,7 +141,7 @@ def _owner_command(cmd, chat_key):
                 (q or "")[:40].replace("\n", " "), secs, ", " + err if err else ""))
         return "\n".join(lines)
     if cmd == "!help":
-        return "!pause  !resume  !status  !forget  !connect  !disconnect"
+        return "Commands: !pause  !resume  !status  !forget  !connect  !disconnect"
     return None
 
 
@@ -129,8 +150,13 @@ def handle_event(event):
     if event.get("event") != "message.received" or event.get("isHistorySync"):
         return
     msg = (event.get("data") or {}).get("message") or {}
-    if msg.get("fromMe") or msg.get("isHistorySync") or msg.get("isRedelivery"):
+    if msg.get("isHistorySync") or msg.get("isRedelivery"):
         return
+    self_chat = _is_self_chat(msg)
+    if msg.get("fromMe") and not self_chat:
+        return
+    if self_chat and time.time() - (store.get(_sent_key(msg.get("text")), 0) or 0) < 3600:
+        return    # our own reply coming back
     if msg.get("numberId") and config.EA_NUMBER_ID and msg["numberId"] != config.EA_NUMBER_ID:
         return
     if _age_seconds(msg.get("waTimestamp")) > MAX_AGE_SECONDS:
@@ -140,6 +166,8 @@ def handle_event(event):
     chat = msg.get("chat") or {}
     sender = msg.get("sender") or chat
     phone = _digits(sender.get("phone"))
+    if self_chat and not _is_owner(phone) and config.EA_OWNER_NUMBERS:
+        phone = config.EA_OWNER_NUMBERS[0]   # typed on the linked phone itself = the owner
     is_group = chat.get("kind") == "group"
     wa_key = msg.get("waKey") or event.get("waKey") or str(time.time())
     reply_to = chat.get("contactId") or chat.get("phone")

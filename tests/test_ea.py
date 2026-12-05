@@ -373,3 +373,20 @@ def test_agent_offers_data_tools_only_when_asked(monkeypatch):
     n = len(tools.TOOLS)
     assert seen == [(n, False), (n + 1, True)]
     assert "alcove_" in agent.system_prompt(True) and "alcove_" not in agent.system_prompt(False)
+
+
+def test_self_chat_owner_commands_and_no_echo_loop(sent, fake_agent):
+    me = "919800000001"
+    selfmsg = dict(fromMe=True, chat={"contactId": "c-" + me, "kind": "user", "phone": me},
+                   sender={"contactId": "c-" + me, "phone": me, "displayName": "Me"})
+    handler.handle_event(ev("!status", phone=me, **selfmsg))
+    assert sent and sent[-1][0] == "c-" + me and "EA is" in sent[-1][1]
+    handler.handle_event(ev("is the server slow?", phone=me, **selfmsg))
+    assert fake_agent[-1][0] == "is the server slow?" and fake_agent[-1][2] is True   # owner -> data tools
+    n_sent, n_asked = len(sent), len(fake_agent)
+    handler.handle_event(ev(sent[-1][1], phone=me, **selfmsg))       # our reply echoed back
+    assert len(sent) == n_sent and len(fake_agent) == n_asked
+    # fromMe in someone else's chat (the owner replying to a colleague) is never answered
+    handler.handle_event(ev("is it slow?", phone=me, fromMe=True,
+                            chat={"contactId": "c-x", "kind": "user", "phone": "919800000002"}))
+    assert len(fake_agent) == n_asked
