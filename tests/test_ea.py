@@ -43,7 +43,7 @@ def sent(monkeypatch):
 def fake_agent(monkeypatch):
     calls = []
 
-    def answer(q, history=None, sender_name=None, use_data=False):
+    def answer(q, history=None, sender_name=None, use_data=False, owner=True):
         calls.append((q, history, use_data))
         silent = "lunch" in q
         return {"text": "" if silent else "All good: " + q, "silent": silent, "tools": ["probe_websites"],
@@ -197,7 +197,7 @@ def test_agent_tool_loop(monkeypatch):
     ]
     seen = []
 
-    def create(messages, tool_defs=None, data=False):
+    def create(messages, tool_defs=None, data=False, owner=True):
         seen.append([dict(m) for m in messages])
         return replies.pop(0)
     monkeypatch.setattr(agent, "_create", create)
@@ -282,7 +282,7 @@ def test_data_tools_only_for_owners(sent, fake_agent):
 
 def test_agent_offers_data_tools_only_when_asked(monkeypatch):
     seen = []
-    monkeypatch.setattr(agent, "_create", lambda m, defs, data: seen.append((len(defs), data)) or
+    monkeypatch.setattr(agent, "_create", lambda m, defs, data, owner: seen.append((len(defs), data)) or
                         _resp("end_turn", [SimpleNamespace(type="text", text="ok")]))
     agent.answer("q")
     agent.answer("q", use_data=True)
@@ -338,3 +338,20 @@ def test_highrise_guard():
     for q, d in bad:
         with pytest.raises(db.QueryRefused):
             highrise.check(q, d)
+
+
+def test_admin_note_goes_to_owner_not_colleague(monkeypatch, sent):
+    reply = "Yes, the server is fine right now.\n[[ADMIN]]\nDB server disk 90% full, 3.1 GB free."
+    monkeypatch.setattr(agent, "_create", lambda m, *a: _resp("end_turn", [SimpleNamespace(type="text", text=reply)]))
+    r = agent.answer("is it slow?", owner=False)
+    assert r["text"] == "Yes, the server is fine right now." and "3.1 GB" in r["admin_note"]
+    r = agent.answer("is it slow?", owner=True)
+    assert "3.1 GB" in r["text"] and "[[ADMIN]]" not in r["text"] and not r["admin_note"]
+    # through the handler: colleague gets the short answer, owner gets the note once
+    handler.handle_event(ev("is it slow?"))
+    handler.handle_event(ev("is it slow again?"))
+    to_colleague = [t for to, t, k in sent if to == "c-919800000002"]
+    to_owner = [t for to, t, k in sent if to == "919800000001"]
+    assert to_colleague == ["Yes, the server is fine right now."] * 2
+    assert len(to_owner) == 1 and "3.1 GB" in to_owner[0]
+    assert "[[ADMIN]]" not in agent.system_prompt(owner=True) and "[[ADMIN]]" in agent.system_prompt(owner=False)

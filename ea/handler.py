@@ -88,10 +88,10 @@ def _send(to, text, wa_key, quote):
             getattr(getattr(e, "response", None), "status_code", "") or ""))
 
 
-def _notify_owners(text, key):
-    """At most one notice per `key` per 10 minutes."""
+def _notify_owners(text, key, window=600):
+    """At most one notice per `key` per `window` seconds."""
     last = store.get("notice:" + key, 0)
-    if time.time() - last < 600:
+    if time.time() - last < window:
         return
     store.put("notice:" + key, time.time())
     for owner in config.EA_OWNER_NUMBERS:
@@ -211,7 +211,7 @@ def _handle(event):
     history = store.recent_history(chat_key)
     try:
         res = agent.answer(text, history, sender_name=sender.get("displayName"),
-                           use_data=_may_use_data(phone))
+                           use_data=_may_use_data(phone), owner=_is_owner(phone))
     except Exception as e:
         secs = time.time() - t0
         log.exception("agent failed")
@@ -231,5 +231,12 @@ def _handle(event):
     store.add_history(chat_key, "user", text)
     store.add_history(chat_key, "assistant", res["text"])
     _send(reply_to, res["text"], wa_key, is_group)
+    if res.get("admin_note"):
+        # Admin-only findings from a colleague's question: privately to the owners,
+        # at most once per topic per 6 h (digits ignored, so "3.1 GB" ~ "3.2 GB").
+        topic = re.sub(r"[\d.,%]+", "", res["admin_note"].lower())[:80]
+        _notify_owners("Ops EA - note for you (from a question by ...{0}):\n{1}".format(
+            phone[-4:], res["admin_note"]), "admin-" + hashlib.sha256(topic.encode()).hexdigest()[:12],
+            window=6 * 3600)
     log.info("answered ...%s in %.1fs, tools=%s", phone[-4:], secs, res["tools"])
     return "answered"
