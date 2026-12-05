@@ -16,4 +16,8 @@ USER appuser
 
 # ONE gunicorn worker on purpose: the event queue, the poll loop and the
 # per-sender rate limits live in this process. Threads give concurrency.
-CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT} --workers 1 --threads 8 --timeout 120 --access-logfile - app:app"]
+# EDP sets SCRIPT_NAME=/p/<slug> at runtime, but its proxy has already stripped
+# that prefix; gunicorn would then reject every request ("does not start with
+# SCRIPT_NAME") with a 500. The app never needs it (EA_PUBLIC_URL has the full
+# public address), so drop it.
+CMD ["sh", "-c", "unset SCRIPT_NAME; exec gunicorn --bind 0.0.0.0:${PORT} --workers 1 --threads 8 --timeout 120 --access-logfile - app:app"]
